@@ -23,9 +23,7 @@ export function readLegacyToolkitScope(
 		normalizeModelScopeMode(scope["mode"]) ??
 		legacyAllProvidersMode(scope["allProviders"]) ??
 		(typeof document["useOnAllModels"] === "boolean"
-			? document["useOnAllModels"]
-				? "all"
-				: "automatic"
+			? legacyAllProvidersMode(document["useOnAllModels"])
 			: undefined);
 	const rules = scope["modelOverrides"];
 	const providers =

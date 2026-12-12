@@ -45,6 +45,7 @@ const settingsDocument = compile(
 								"automatic",
 								"all",
 								"selected",
+								"codex-and-configured",
 								"codex-plus-extras",
 								"extras",
 							),

@@ -5,6 +5,7 @@ export type ModelScopeMode =
 	| "automatic"
 	| "all"
 	| "selected"
+	| "codex-and-configured"
 	| "codex-plus-extras"
 	| "extras";
 
@@ -14,17 +15,19 @@ export function normalizeModelScopeMode(
 	return value === "automatic" ||
 		value === "all" ||
 		value === "selected" ||
+		value === "codex-and-configured" ||
 		value === "codex-plus-extras" ||
 		value === "extras"
 		? value
 		: undefined;
 }
 
+/** Preserve the legacy scope that could use standalone tools on Codex and configured Responses models. */
 export function legacyAllProvidersMode(
 	value: unknown,
 ): ModelScopeMode | undefined {
 	if (value === true || value === "on") return "all";
-	if (value === false || value === "off") return "automatic";
+	if (value === false || value === "off") return "codex-and-configured";
 	if (value === "codex-plus-extras" || value === "extras") return value;
 	return undefined;
 }

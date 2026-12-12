@@ -98,14 +98,14 @@ export function createCodexSessionLifecycle(
 			// Internal rollover preserves the admission that requested it.
 			state.bindingStatus = undefined;
 			clearApplyPatchRenderState();
+			// A live source runtime or a stateful destination needs a clean execution epoch.
+			state.adapterEnabled = readSessionAdapterEnabled(ctx);
 			const stateful =
 				(state.executionMode === "ts" || state.executionMode === "vm") &&
 				(state.enabled ||
 					isAdapterRuntime(resolveAdapterRuntimePlanForState(ctx, state)));
 			if (stateful) appendExecutionTreeEpoch(pi);
 			await codeMode.shutdownHost();
-			// Use the restored branch's preference before reconciling its tool selection.
-			state.adapterEnabled = readSessionAdapterEnabled(ctx);
 			ui.renderBackgroundWidget();
 			// Pi restored the branch's tool loadout, not its execution-mode setting.
 			// Reapply the current mode while retaining non-adapter tool selections.

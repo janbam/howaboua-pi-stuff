@@ -12,6 +12,7 @@ Ledger of behavior carried in `janbam/howaboua-pi-stuff` that does not exist ups
 
 ### Upstream 0.0.126 integration
 
+- Fork PR: #39.
 - Upstream release: `@howaboua/pi-stuff@0.0.126` (`b0487bf5`, upstream #657). Preserve release ancestry and metadata. The renamed upstream repository owns both release jobs, and the fork adds no changesets.
 - Load Codex Provider alongside Codex Conversion to keep Codex transport, usage, and native compaction. Install it before resuming encrypted V2 checkpoints. Use Live Voice for voice, dictation and LAN remote access. Upstream migrates Structured to VM Code and legacy voice settings into Live Voice's configuration layers.
 - Keep the session adapter switch, mixed and standalone tool scopes, the prompt appendix, empty background-shell bindings, patch diagnostics and silent host cancellation in Codex Conversion. Codex Provider owns transport, compact usage status and its one-minute cache. Live Voice owns the OpenAI voice audit cards and disabled voice bindings.
@@ -178,7 +179,7 @@ Paths below are relative to `packages/pi-codex-conversion/`.
 ### Codex + Extra tools provider scope
 
 - Commit: `09c586f`
-- Behavior: mixed scope applies the full toolkit to Codex and GPT models and listed Responses providers. Listed providers on other APIs receive selected standalone tools. Extra tools only exposes those tools across providers. An explicit per-model rule overrides scope. Existing mixed scope and provider lists migrate from `scope` to `toolkitScope` on save.
+- Behavior: mixed scope applies the full toolkit to Codex and GPT models and listed Responses providers. Listed providers on other APIs receive selected standalone tools. Extra tools only exposes those tools across providers. Legacy Codex and configured keeps its standalone-only behavior on Codex, GPT, and listed Responses models when either flag is on. An explicit per-model rule overrides scope. Scope and provider lists migrate from `scope` to `toolkitScope` on save.
 - Files: `src/adapter/activation/{config-contract,config-document,config-file,config-migration,config-normalize,model-scope,runtime-plan}.ts`, `src/ui/settings/{config-items-adapter,config-items-tools}.ts`, `README.md`
 
 ### Standalone `apply_patch` replaces `edit` and `write`

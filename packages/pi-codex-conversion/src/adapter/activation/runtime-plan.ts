@@ -52,20 +52,32 @@ export function resolveAdapterRuntimePlan(
 	const { mode, modelOverrides, additionalProviders } = config.scope;
 	const { model } = ctx;
 	const mixed = mode === "codex-plus-extras";
+	const codexAndConfigured = mode === "codex-and-configured";
 	const listed =
 		model && additionalProviders?.includes(model.provider.trim().toLowerCase());
+	const preferred = isPreferredToolkitModel(model);
+	const codexOrConfigured = preferred || (listed && isResponsesModel(model));
+	// Legacy Codex and configured used standalone tools in place of conversion when either flag was set.
+	const configuredStandalone =
+		codexAndConfigured &&
+		codexOrConfigured &&
+		(config.tools.applyPatchOnly || config.tools.viewImageOnly);
 	const override = model && getModelScopeOverride(modelOverrides, model);
 	// Per-model Off suppresses the toolkit and standalone tools alike.
 	const active =
 		model &&
 		(override ??
 			(mode === "all" ||
-				((mode === "automatic" || mixed) && isPreferredToolkitModel(model)) ||
-				(mixed && listed && isResponsesModel(model))));
+				(mode === "automatic" && preferred) ||
+				((mixed || codexAndConfigured) &&
+					codexOrConfigured &&
+					!configuredStandalone)));
 	const base = { ownedToolNames: ALL_CODEX_ADAPTER_TOOL_NAMES };
 	if (!active) {
 		const standalone =
-			model && override !== false && (mode === "extras" || (mixed && listed));
+			model &&
+			override !== false &&
+			(mode === "extras" || (mixed && listed) || configuredStandalone);
 		const toolNames: string[] = [];
 		if (standalone) {
 			if (config.tools.applyPatchOnly) toolNames.push(APPLY_PATCH_TOOL_NAME);

@@ -64,6 +64,8 @@ Under **Model scope**, choose **Automatic (Codex and GPT)**, **All providers**, 
 
 **Codex + Extra tools** applies the full toolkit to Codex and GPT models and to listed Responses providers. For listed providers using other APIs, it exposes only the standalone tools selected in **Tools**. Set the provider IDs in `toolkitScope.additionalProviders` in the settings file. **Extra tools only** exposes the selected standalone tools across providers. Standalone `apply_patch` replaces `edit` and `write` in the model's tool list.
 
+**Codex and configured** targets Codex and GPT models and listed Responses providers. If either standalone tool is enabled, those models receive the selected standalone tools in place of prompt conversion and execution modes. Existing **Codex and configured** settings keep this behavior on upgrade.
+
 Pi tool allowlists and exclusions still apply. VM Code and Code require `exec` and `wait`. TS Notebook also requires `notebook`. If a required tool is unavailable, Codex tools stay inactive.
 
 The Codex toolset reads files through the shell and edits with `apply_patch`. If a replacement is unavailable, the corresponding selected Pi tools remain available inside `exec`.

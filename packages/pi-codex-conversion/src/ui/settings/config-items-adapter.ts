@@ -106,6 +106,7 @@ export const MODEL_SCOPE_LABELS = {
 	automatic: "Automatic (Codex and GPT)",
 	all: "All providers",
 	selected: "Selected models",
+	"codex-and-configured": "Codex and configured",
 	"codex-plus-extras": "Codex + Extra tools",
 	extras: "Extra tools only",
 } as const;

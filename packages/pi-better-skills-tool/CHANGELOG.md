@@ -1,5 +1,18 @@
 # @howaboua/pi-better-skills-tool
 
+## 0.0.18
+
+- Clarified session-start skill loading guidance and updated Code Mode integration for Codex Conversion 5.3.
+
+## 0.0.17
+
+- Call `skills` without arguments to see the catalog and usage. The `help` command is no longer accepted.
+- `skills read` now resolves Markdown files anywhere inside a skill directory (alongside `SKILL.md` as well as `references/`), keeping `references/` precedence and skill-root confinement.
+
+## 0.0.16
+
+- Shortened the truncated skill output footer to the byte range and continuation command.
+
 ## 0.0.15
 
 - Skills lists trusted repository `.agents/skills` under Session alongside `.pi/skills`, without duplicates. Global `~/.agents/skills` are excluded.

@@ -8,13 +8,13 @@ Opt-in GitHub watches that wake the same Pi session for PR commit changes, unres
 pi install npm:@howaboua/pi-github-watch
 ```
 
-Requires Pi 1.2 or later and an authenticated `gh` CLI. Works with structured tools, Pi native Code mode and Codex Conversion Code mode.
+Requires the latest Pi release and an authenticated `gh` CLI. Works with structured tools, Pi native Code mode and Codex Conversion Code mode.
 
 ## Watch a thread
 
 Ask the agent to watch a worthwhile thread, such as an issue awaiting an answer or a PR awaiting bot reviews. Nothing is watched automatically.
 
-The `github_watch` tool accepts a GitHub URL in its `thread` field, `owner/repo#123`, or a bare issue/PR number resolved through `gh repo view` in the current working directory. Call it without arguments for help. Its actions are `watch`, `status` and `cancel`.
+The `github_watch` tool accepts a GitHub URL in its `thread` field, `owner/repo#123`, or a bare issue/PR number resolved through `gh repo view` in the current working directory. Call it with `{}` to see usage for `watch`, `status` and `cancel`.
 
 Issues are checked every minute. PRs take an initial snapshot immediately, wait seven minutes before the first check, then check every minute.
 

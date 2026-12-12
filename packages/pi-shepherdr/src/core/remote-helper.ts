@@ -16,16 +16,7 @@ let bundle: ReturnType<typeof sources> | undefined;
 async function savedSessionSource(): Promise<string | undefined> {
 	const url = await notesModule("saved-session");
 	if (!url) return undefined;
-	const [source, manifest] = await Promise.all([
-		readFile(url, "utf8"),
-		readFile(new URL("./tree-archive-manifest.mjs", url), "utf8"),
-	]);
-	return moduleUrl(
-		source.replace(
-			'"./tree-archive-manifest.mjs"',
-			JSON.stringify(moduleUrl(manifest)),
-		),
-	);
+	return moduleUrl(await readFile(url, "utf8"));
 }
 async function savedSessionIndexSource(): Promise<string | undefined> {
 	const url = await notesModule("saved-session-index");
@@ -43,7 +34,7 @@ async function optionalNotesSource(
 		const reason = error instanceof Error ? error.message : String(error);
 		const message = reason.startsWith("Saved Notes")
 			? reason
-			: "Saved Notes could not be loaded on the controller. Update their extension and reload Pi. Other agent operations remain available.";
+			: "Saved Notes unavailable on the controller. Update the Notes extension and reload Pi.";
 		return moduleUrl(
 			`export function ${operation}() { throw new Error(${JSON.stringify(message)}, { cause: new Error(${JSON.stringify(reason)}) }); }`,
 		);
@@ -58,6 +49,7 @@ async function sources() {
 		helper,
 		core,
 		contextHost,
+		savedHistoryTransfer,
 		peer,
 		session,
 		watch,
@@ -72,6 +64,7 @@ async function sources() {
 		read("./remote-service.mjs"),
 		read("./helper-core.mjs"),
 		read("./helper-context.mjs"),
+		read("./saved-history-transfer.mjs"),
 		read("../remote/shepherdr-peer.mjs"),
 		read("../remote/shepherdr-session.mjs"),
 		read("../remote/shepherdr-session-watch.mjs"),
@@ -107,7 +100,12 @@ async function sources() {
 		modules: {
 			...(savedSession ? { savedSession } : {}),
 			...(savedSessionIndex ? { savedSessionIndex } : {}),
-			helper: moduleUrl(helper),
+			helper: moduleUrl(
+				helper.replace(
+					'"./saved-history-transfer.mjs"',
+					JSON.stringify(moduleUrl(savedHistoryTransfer)),
+				),
+			),
 			core: moduleUrl(core),
 			contextHost: moduleUrl(contextHost),
 			peer: peerUrl,

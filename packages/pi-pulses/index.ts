@@ -91,8 +91,8 @@ export default async function pulses(pi: ExtensionAPI) {
 		if (state.running)
 			throw new Error(
 				state.running.workerId && state.worker?.runner === runner.id
-					? "This pulse already has active work. Use the existing agents tools to inspect or control it."
-					: "A previous run cannot be confirmed by the current worker service, so further runs are blocked. Inspection alone cannot clear it. Follow manual recovery in the Pulses README after checking active work and its outcome.",
+					? "Pulse already active. Inspect or control it with agent tools."
+					: "Current runner cannot confirm prior run. Runs blocked. Check active work and outcome, then follow manual recovery in the Pulses README. Inspection alone does not unblock.",
 			);
 		if (stopped || context?.sessionManager.getSessionId() !== current.owner)
 			throw new Error("The main session changed; no run was requested.");
@@ -148,7 +148,7 @@ export default async function pulses(pi: ExtensionAPI) {
 					runId,
 				});
 				throw new Error(
-					`Pulse did not start: ${error.message} Correct that condition and request this pulse again.`,
+					`Pulse did not start: ${error.message}\nFix the cause, then retry.`,
 					{ cause: error },
 				);
 			}
@@ -157,7 +157,7 @@ export default async function pulses(pi: ExtensionAPI) {
 				runId,
 			});
 			throw new Error(
-				"The run could not be confirmed and remains blocked to avoid duplicate work. Check active agents and the task outcome, then follow manual recovery in the Pulses README. Inspection alone does not clear the block.",
+				"Run unconfirmed. Runs blocked to avoid duplicates. Check active agents and task outcome, then follow manual recovery in the Pulses README. Inspection alone does not unblock.",
 			);
 		}
 	}
@@ -259,7 +259,7 @@ export default async function pulses(pi: ExtensionAPI) {
 		}
 	}
 	await registerPulseControls(pi, {
-		async help(ctx) {
+		async discover(ctx) {
 			const current = await storeFor(ctx);
 			const items = await catalog(current.repo);
 			const valid = items.flatMap((item) =>
@@ -279,7 +279,7 @@ export default async function pulses(pi: ExtensionAPI) {
 		async run(ctx, id) {
 			if (!/^[a-z0-9][a-z0-9-]*$/.test(id))
 				throw new Error(
-					"Use a pulse filename without .md. Call pulses with no arguments to see valid paths.",
+					"Use a pulse filename without .md. Call pulses({}) to see valid paths.",
 				);
 			if (busy)
 				throw new Error("A pulse request is being admitted. Retry shortly.");
@@ -293,16 +293,12 @@ export default async function pulses(pi: ExtensionAPI) {
 				);
 				if (!item || !("definition" in item))
 					throw new Error(
-						"No valid pulse with that name. Call pulses without arguments, then read its definition or request {skill:true}.",
+						"No valid pulse with that name. Call pulses({}) to see valid paths, then read the definition or call pulses({skill:true}) for authoring.",
 					);
 				await bind(item.definition, current, false);
 				await reconcile(ctx, current, id);
 				await run(ctx, current, item.definition, false);
-				return (
-					"Requested " +
-					relative(current.repo.root, item.definition.path) +
-					". The result will wake this main agent."
-				);
+				return `Accepted: ${relative(current.repo.root, item.definition.path)}. Result wakes this main agent.`;
 			} finally {
 				finish();
 			}

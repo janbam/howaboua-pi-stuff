@@ -1,5 +1,18 @@
 # @howaboua/pi-ask
 
+## 0.0.25
+
+- Load Ask on demand in Code Mode instead of occupying startup prompt space, and match Codex Conversion 5.3 tool discovery.
+
+## 0.0.24
+
+- Use `ask({})` to see usage. The tool no longer advertises or accepts `help: true`.
+- Steered answers use the developer role on supported Pi Codex Provider routes without Pi Codex Conversion installed.
+
+## 0.0.23
+
+- Shortened Ask replies, steering receipts and invalid-field errors. Errors still list valid fields.
+
 ## 0.0.22
 
 - Ask always uses compact question and handoff help, including in standalone installs.

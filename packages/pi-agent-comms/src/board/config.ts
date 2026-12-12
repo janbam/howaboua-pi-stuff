@@ -1,6 +1,9 @@
-import { rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import {
+	normalizeServerUrl,
+	resolveCommsClientConnection,
+} from "@howaboua/agent-comms-core/client-config";
 import {
 	COMMS_SETTINGS_FILE,
 	isSettingsObject as object,
@@ -9,8 +12,13 @@ import {
 	writeSettingsFile as writeDocument,
 } from "../settings-file.js";
 
-const LEGACY_CONFIG_FILE = "pi-shepherdr.json";
 export type BoardScope = "session" | "folder" | "global";
+export type BoardMode = "off" | "on" | "server";
+export interface BoardServerConfig {
+	url: string;
+	token?: string;
+	boardId?: string;
+}
 
 function readDocument(path: string): Record<string, unknown> {
 	const value = readSettingsFile(path) ?? {};
@@ -19,11 +27,11 @@ function readDocument(path: string): Record<string, unknown> {
 	return value;
 }
 
-function readEnabled(
+function readMode(
 	path: string,
 	scope: "folder" | "global",
 	document = readDocument(path),
-) {
+): BoardMode | undefined {
 	const board = object(document["board"]) ? document["board"] : {};
 	const field = scope === "global" ? "enabledGlobally" : "enabled";
 	const wrongField = scope === "global" ? "enabled" : "enabledGlobally";
@@ -32,7 +40,38 @@ function readEnabled(
 	const value = board[field];
 	if (value !== undefined && typeof value !== "boolean")
 		throw new Error(`${path}: board.${field} must be a boolean`);
-	return value;
+	const mode = board["mode"];
+	if (
+		mode !== undefined &&
+		mode !== "off" &&
+		mode !== "on" &&
+		mode !== "server"
+	)
+		throw new Error(`${path}: board.mode must be off, on or server`);
+	if (mode !== undefined) return mode;
+	return value === undefined ? undefined : value ? "on" : "off";
+}
+
+function readServer(
+	path: string,
+	document = readDocument(path),
+): BoardServerConfig | undefined {
+	const board = object(document["board"]) ? document["board"] : {};
+	const server = board["server"];
+	if (server === undefined) return undefined;
+	if (!object(server) || typeof server["url"] !== "string" || !server["url"])
+		throw new Error(`${path}: board.server.url must be a nonempty string`);
+	const token = server["token"];
+	if (token !== undefined && typeof token !== "string")
+		throw new Error(`${path}: board.server.token must be a string`);
+	const boardId = server["boardId"];
+	if (boardId !== undefined && typeof boardId !== "string")
+		throw new Error(`${path}: board.server.boardId must be a string`);
+	return {
+		url: normalizeServerUrl(server["url"]),
+		...(token ? { token } : {}),
+		...(boardId ? { boardId } : {}),
+	};
 }
 
 function boardConfigPaths(folder: string, filename = COMMS_SETTINGS_FILE) {
@@ -45,69 +84,58 @@ function boardConfigPaths(folder: string, filename = COMMS_SETTINGS_FILE) {
 	};
 }
 
-export function migrateBoardSettings(folder: string, trusted: boolean): void {
-	const paths = boardConfigPaths(folder);
-	const legacy = boardConfigPaths(folder, LEGACY_CONFIG_FILE);
-	for (const scope of ["global", "folder"] as const) {
-		const path = paths[scope];
-		const previousPath = legacy[scope];
-		if (!path || (scope === "folder" && !trusted)) continue;
-		const current = readDocument(path);
-		const previous =
-			previousPath && previousPath !== path ? readDocument(previousPath) : {};
-		const oldBoard = previous["board"];
-		if (
-			!object(oldBoard) &&
-			(scope !== "global" || current["board"] !== undefined)
-		)
-			continue;
-		const newBoard = current["board"];
-		const merged = {
-			...(scope === "global" ? { enabledGlobally: object(oldBoard) } : {}),
-			...(object(oldBoard) ? oldBoard : {}),
-			...(object(newBoard) ? newBoard : {}),
-		};
-		const updated = { ...current, board: merged };
-		readEnabled(path, scope, updated);
-		writeDocument(path, updated);
-		if (!previousPath || !object(oldBoard)) continue;
-		delete previous["board"];
-		if (Object.keys(previous).length) writeDocument(previousPath, previous);
-		else rmSync(previousPath, { force: true });
-	}
-}
-
 export function readBoardConfig(folder: string) {
 	const paths = boardConfigPaths(folder);
-	const legacy = boardConfigPaths(folder, LEGACY_CONFIG_FILE);
-	const global = readEnabled(paths.global, "global");
-	const folderSetting = paths.folder
-		? readEnabled(paths.folder, "folder")
-		: undefined;
+	const globalDoc = readDocument(paths.global);
+	const globalMode = readMode(paths.global, "global", globalDoc);
+	const folderDoc = paths.folder ? readDocument(paths.folder) : undefined;
+	const folderMode =
+		paths.folder && folderDoc
+			? readMode(paths.folder, "folder", folderDoc)
+			: undefined;
 	return {
 		paths,
-		folder:
-			folderSetting ??
-			(legacy.folder ? readEnabled(legacy.folder, "folder") : undefined),
-		global: global ?? false,
+		folder: folderMode === undefined ? undefined : folderMode !== "off",
+		folderMode,
+		global: (globalMode ?? "off") !== "off",
+		globalMode: globalMode ?? "off",
+		server:
+			(paths.folder && folderDoc
+				? readServer(paths.folder, folderDoc)
+				: undefined) ?? readServer(paths.global, globalDoc),
 	};
 }
 
-export function writeBoardConfig(
+export function resolvePiBoardServer(
+	folder: string,
+): BoardServerConfig | undefined {
+	const configured = readBoardConfig(folder).server;
+	if (configured) return configured;
+	const client = resolveCommsClientConnection();
+	if (!client) return undefined;
+	return {
+		url: client.url,
+		...(client.token ? { token: client.token } : {}),
+		...(client.boardId ? { boardId: client.boardId } : {}),
+	};
+}
+
+export function writeBoardModeConfig(
 	folder: string,
 	scope: "folder" | "global",
-	enabled: boolean,
+	mode: BoardMode,
 ) {
 	const path = boardConfigPaths(folder)[scope];
 	if (!path)
 		throw new Error(
 			"This folder's config is the global config; use a session override instead",
 		);
-	readEnabled(path, scope);
+	readMode(path, scope);
 	const document = readDocument(path);
 	const board = object(document["board"]) ? { ...document["board"] } : {};
 	const field = scope === "global" ? "enabledGlobally" : "enabled";
-	board[field] = enabled;
+	board[field] = mode !== "off";
+	board["mode"] = mode;
 	document["board"] = board;
 	writeDocument(path, document);
 }

@@ -5,8 +5,42 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { recordContextBriefing } from "./context-briefing.js";
 import { voiceFocusContinuity, voiceFocusReport } from "./messages/focus.js";
-import { registerFocusChannelReceiver } from "./peer-channel.js";
 import type { FocusRequest, PaneInfo, PeerChannel } from "./types.js";
+
+type FocusChannelReceiver = (
+	channel: PeerChannel,
+	request: FocusRequest,
+	ctx: ExtensionContext,
+	pane: PaneInfo,
+) => Promise<void>;
+const focusChannelReceivers = new WeakMap<ExtensionAPI, FocusChannelReceiver>();
+
+/** Resolve after admission; the receiver owns the channel through call shutdown. */
+function registerFocusChannelReceiver(
+	pi: ExtensionAPI,
+	receiver: FocusChannelReceiver,
+): () => void {
+	if (focusChannelReceivers.has(pi))
+		throw new Error("Focus channel receiver already registered");
+	focusChannelReceivers.set(pi, receiver);
+	return () => {
+		if (focusChannelReceivers.get(pi) === receiver)
+			focusChannelReceivers.delete(pi);
+	};
+}
+
+export async function acceptFocusChannel(
+	pi: ExtensionAPI,
+	channel: PeerChannel,
+	request: FocusRequest,
+	ctx: ExtensionContext,
+	pane: PaneInfo,
+): Promise<void> {
+	const receiver = focusChannelReceivers.get(pi);
+	if (!receiver)
+		throw new Error("Voice transfer is unavailable in the destination session");
+	await receiver(channel, request, ctx, pane);
+}
 
 const PROTOCOL = "@howaboua/pi/voice-handoff/v1";
 const REPORT = "herdr-voice-focus-report";
@@ -46,7 +80,7 @@ export function activeVoiceService(pi: ExtensionAPI): VoiceService {
 	const active = voiceServices(pi).filter((service) => service.status().active);
 	if (active.length !== 1 || active[0]!.status().busy)
 		throw new Error(
-			"Voice transfer needs exactly one active, available voice provider in the source session; use voice:false for text-only focus",
+			"Voice transfer needs one active, available source provider. Text-only focus: voice:false",
 		);
 	return active[0]!;
 }
@@ -141,7 +175,7 @@ export function registerVoiceFocusReceiver(
 			.sort((a, b) => b.priority - a.priority)[0];
 		if (!service)
 			throw new Error(
-				"Destination has no available voice provider compatible with the current call; choose another session or use voice:false for text-only focus",
+				"No compatible voice provider available at destination. Choose another session or use voice:false for text-only focus",
 			);
 		// arrive reserves synchronously; do not await replacement startup or source
 		// settlement during admission. Attach rejection handling immediately.

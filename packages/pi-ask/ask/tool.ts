@@ -8,7 +8,7 @@ import {
 } from "./coordinator.js";
 import {
 	askInputProblem,
-	isAskHelpInput,
+	isAskDiscoveryInput,
 	isSteeringAskInput,
 	normalizeAskInput,
 	normalizeResponses,
@@ -60,9 +60,7 @@ export function createAskRuntime({
 			const problem = askInputProblem(params);
 			if (problem) throw new Error(problem);
 			if (!askValidator.check(params))
-				throw new Error(
-					"Ask couldn't read these arguments. Call ask({}) for the supported format.",
-				);
+				throw new Error("Invalid arguments. Call ask({}) for usage.");
 			return params;
 		},
 		async execute(
@@ -72,7 +70,7 @@ export function createAskRuntime({
 			_onUpdate,
 			ctx,
 		) {
-			if (isAskHelpInput(params)) {
+			if (isAskDiscoveryInput(params)) {
 				return {
 					content: [
 						textContent(
@@ -84,13 +82,13 @@ export function createAskRuntime({
 							].join("\n"),
 						),
 					],
-					details: { kind: "help" },
+					details: { kind: "discovery" },
 				};
 			}
 			const { delivery, handoff, prompts } = normalizeAskInput(params);
 			if (prompts.length === 0) {
 				throw new Error(
-					"Add at least one prompt with a non-empty title. Call ask({}) for the format.",
+					"At least one prompt needs a non-empty title. Call ask({}) for usage.",
 				);
 			}
 			if (!askInComposer && !ctx.hasUI)
@@ -105,7 +103,7 @@ export function createAskRuntime({
 				return {
 					content: [
 						textContent(
-							"Question queued. Continue working; the response will arrive as steering.",
+							"Question queued. Continue working. Reply arrives as steering.",
 						),
 					],
 					details: { kind: "prompt", pending: true, id: toolCallId },
@@ -156,8 +154,8 @@ export function createAskRuntime({
 			};
 		},
 		renderCall(args, theme, context) {
-			if (isAskHelpInput(args))
-				return new Text(theme.fg("toolTitle", theme.bold("ask help")), 0, 0);
+			if (isAskDiscoveryInput(args))
+				return new Text(theme.fg("toolTitle", theme.bold("ask usage")), 0, 0);
 			const prompts =
 				args && typeof args === "object" && "prompts" in args
 					? args.prompts

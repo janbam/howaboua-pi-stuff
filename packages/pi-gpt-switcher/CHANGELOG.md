@@ -1,5 +1,13 @@
 # @howaboua/pi-gpt-switcher
 
+## 0.1.9
+
+- `/sol` and `/astra` now report missing models instead of adding them to a custom Codex catalogue.
+
+## 0.1.8
+
+- `/astra` now selects GPT-6.3 Astra and keeps your configured reasoning level and context window.
+
 ## 0.1.7
 
 - Requires Pi 1.5 or newer.

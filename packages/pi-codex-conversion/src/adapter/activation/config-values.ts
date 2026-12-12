@@ -1,5 +1,3 @@
-import type { VoiceContextModel } from "./config-contract.ts";
-
 export function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -8,12 +6,7 @@ export function normalizeBoolean(value: unknown, fallback: boolean): boolean {
 	return typeof value === "boolean" ? value : fallback;
 }
 
-/** Use the configured nonempty string or its default. */
-export function normalizeString(value: unknown, fallback: string): string {
-	return typeof value === "string" && value.trim() ? value.trim() : fallback;
-}
-
-// FORK_MOD: unlike a plain string normalizer, an empty string is a meaningful shortcut value — it disables the binding — so only non-strings fall back to the default.
+/** FORK_MOD: an empty shortcut disables the binding. Only non-strings use the default. */
 export function normalizeShortcutString(
 	value: unknown,
 	fallback: string,
@@ -41,15 +34,6 @@ export function normalizeIntegerInRange(
 		value <= maximum
 		? value
 		: fallback;
-}
-
-export function normalizeVoiceContextModel(
-	value: unknown,
-): VoiceContextModel | undefined {
-	if (!isObject(value)) return undefined;
-	const provider = normalizeOptionalString(value["provider"]);
-	const modelId = normalizeOptionalString(value["modelId"]);
-	return provider && modelId ? { provider, modelId } : undefined;
 }
 
 export function normalizeNotebookProfile(value: unknown): string | undefined {

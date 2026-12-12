@@ -1,15 +1,35 @@
 import type { UnifiedExecResult } from "./session-manager.ts";
 
+export const SHELL_COMPLETION_GUIDANCE =
+	"Shell exits are reported automatically, even when idle. For finite work, continue independently or end the turn and resume on the report. Do not poll for exit.";
+
+export function formatShellControlGuidance(nested = false): string {
+	const tool = nested ? "tools.write_stdin" : "write_stdin";
+	return `${tool}: read output if unexpectedly slow, send input if needed, or stop a persistent shell when done with its session_id and terminate: true.`;
+}
+
+export function formatRunningShellGuidance(
+	sessionId: number,
+	nested = false,
+): string {
+	return `Session ${sessionId} running. ${SHELL_COMPLETION_GUIDANCE} ${formatShellControlGuidance(nested)}${nested ? " This is a process ID, not a wait cell_id." : ""}`;
+}
+
 export function formatUnifiedExecResult(result: UnifiedExecResult): string {
+	if (
+		result.exit_code === 0 &&
+		result.session_id === undefined &&
+		!result.truncated
+	) {
+		return result.output || "Exit code: 0";
+	}
 	const sections: string[] = [];
 
 	if (result.exit_code !== undefined) {
 		sections.push(`Exit code: ${result.exit_code}`);
 	}
 	if (result.session_id !== undefined) {
-		sections.push(
-			`Session ${result.session_id} still running. Resume with write_stdin; set yield_time_ms near expected completion and lengthen later waits`,
-		);
+		sections.push(formatRunningShellGuidance(result.session_id));
 	}
 	if (result.truncated) {
 		sections.push(

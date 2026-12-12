@@ -1,14 +1,23 @@
 # Fork-owned changes
 
-Ledger of behavior carried in `janbam/howaboua-pi-stuff` that does not exist upstream (`IgorWarzocha/howaboua-pi-stuff`), plus retained historical fixes. Consult it when merging `upstream/main`: conflicts in the listed files must keep active fork behavior unless the entry is dropped or upstream adopted it. Mark adopted entries as historical rather than erasing the fork history.
+Ledger of behavior carried in `janbam/howaboua-pi-stuff` that does not exist upstream (`IgorWarzocha/howaboua-agent-stuff`), plus retained historical fixes. Consult it when merging `upstream/main`: conflicts in the listed files must keep active fork behavior unless the entry is dropped or upstream adopted it. Mark adopted entries as historical rather than erasing the fork history.
 
 - Entry = one feature: commits/PRs, behavior, files touched. Tests and changelogs are omitted; `git show --stat <commit>` has the full list.
 - In-code divergences in shared files may carry `// FORK_MOD: <why>` comments; `rg FORK_MOD packages` lists them. Conflicts on those lines keep the fork side.
 - Upstream status is "not proposed" unless stated.
-- Upstream baseline: `@howaboua/pi-stuff@0.0.118` (`c4f48525`), including `@howaboua/pi-codex-conversion@5.1.0`, `@howaboua/pi-agent-comms@0.0.5` and `@howaboua/pi-shepherdr@1.0.4`. Development uses the released Pi 1.6.0 SDK, including `@earendil-works/pi-schema`.
+- Upstream baseline: `@howaboua/pi-stuff@0.0.126` (`b0487bf5`). Codex Conversion 5.4.1, Codex Provider 0.1.1, Codex Wire 0.1.0, Live Voice 0.1.2, Agent Comms 0.2.0 and Shepherdr 1.1.1. Development uses the released Pi 1.10.0 SDK.
 - Version policy: package versions follow the upstream release being merged. Fork-only changes are documented here, not in Changesets or upstream changelogs. This fork does not create versioning PRs, publish npm packages or create package releases; do not run the retained upstream release commands locally.
 
 ## Repo
+
+### Upstream 0.0.126 integration
+
+- Fork PR: #39.
+- Upstream release: `@howaboua/pi-stuff@0.0.126` (`b0487bf5`, upstream #657). Preserve release ancestry and metadata. The renamed upstream repository owns both release jobs, and the fork adds no changesets.
+- Load Codex Provider alongside Codex Conversion to keep Codex transport, usage, and native compaction. Install it before resuming encrypted V2 checkpoints. Use Live Voice for voice, dictation and LAN remote access. Upstream migrates Structured to VM Code and legacy voice settings into Live Voice's configuration layers.
+- Keep the session adapter switch, mixed and standalone tool scopes, the prompt appendix, empty background-shell bindings, patch diagnostics and silent host cancellation in Codex Conversion. Codex Provider owns transport, compact usage status and its one-minute cache. Live Voice owns the OpenAI voice audit cards and disabled voice bindings.
+- Ask notifications, the Better Skills overlay and the private Memories and Vent packages remain fork-owned. Pi 1.10.0 matches upstream's exact pins. The checkout linker follows the expanded workspace layout.
+- Files: `.github/workflows/{release,dev-publish}.yml`, `bun.lock`, `knip.jsonc`, `scripts/{link-pi-checkout,require-changeset}.mjs`, `packages/{pi-ask,pi-better-skills-tool,pi-codex-conversion,pi-codex-provider,pi-live-voice,pi-memories,pi-vent}`.
 
 ### Upstream 5.1.0 integration
 
@@ -81,7 +90,7 @@ Ledger of behavior carried in `janbam/howaboua-pi-stuff` that does not exist ups
 ### Centralized vent logs
 
 - Commit: `f75e2b8`
-- Ownership: retained as a private fork-owned package after upstream removed Vent in `9c5167e4`. Keep its last upstream version, `0.2.11`, without publishing it. Development dependencies follow Pi 1.6.0; the tool schema uses `@earendil-works/pi-schema`.
+- Ownership: retained as a private fork-owned package after upstream removed Vent in `9c5167e4`. Keep its last upstream version, `0.2.11`, without publishing it. Development dependencies follow the root Pi SDK pins. The tool schema uses `@earendil-works/pi-schema`.
 - Behavior: vent logs live outside project repos, isolated per project via Pi's session-path encoding. A repo-local `VENT.md` is migrated on first use (moved, or appended to existing central history).
 - Fork-only files: `packages/pi-vent/extensions/storage.ts`
 - Shared files: `extensions/vent.ts`, `README.md`, `package.json`
@@ -92,7 +101,7 @@ Ledger of behavior carried in `janbam/howaboua-pi-stuff` that does not exist ups
 ### Fork-owned shutdown memory distiller
 
 - PR: #31
-- Ownership: retained as a private fork-owned package after upstream removed Memories in `9c5167e4`. Keep its last upstream version, `0.1.5`, without publishing it. Development dependencies follow Pi 1.6.0.
+- Ownership: retained as a private fork-owned package after upstream removed Memories in `9c5167e4`. Keep its last upstream version, `0.1.5`, without publishing it. Development dependencies follow the root Pi SDK pins.
 - Behavior: on `quit`, distil the newest compaction summary plus the following conversation through `ctx.modelRegistry.streamSimple` and append candidates to `memory-inbox.md`. `/memory-review` remains the manual promotion step. Failures go to `pi-memories.log`, not the inbox. The retired `includeProjectContext` option is ignored.
 - Rationale: the retired child-process bridge stopped injecting the distillation prompt, so agent replies to the trigger sentence were written into the inbox. The direct request removes both the provider-payload rewrite and the child Pi process.
 - Files: `packages/pi-memories/{index.ts,package.json,README.md,AGENTS.md}`, `bun.lock`
@@ -112,27 +121,40 @@ Ledger of behavior carried in `janbam/howaboua-pi-stuff` that does not exist ups
 - Behavior: `renderCall` prints `skills <command>` untruncated; Pi's default renderer showed only the tool name.
 - Files: `packages/pi-better-skills-tool/src/tool.ts`
 
-## pi-codex-conversion
+## pi-live-voice
 
-Paths below are relative to `packages/pi-codex-conversion/`.
+OpenAI voice moved from Codex Conversion to Live Voice in upstream #639.
 
 ### Exact realtime voice delegation in expanded cards
 
 - PRs: #33, #34
 - Behavior: expanded Task for Pi cards show the exact complete message submitted to Pi, including attached transcript context. Codex Live cards also retain and label the original delegation text before rewriting as UI-only audit data. Collapsed cards keep the prepared task. The same captured outgoing string is sent and saved with the card; older cards retain their recorded display.
-- Files: `src/voice/{ui,turns,session-messages}.ts`, `src/voice/conversation/turn-events.ts`, `README.md`
+- Files: `src/{audit-entries,renderers}.ts`, `src/providers/openai/{ui,turns,session-messages}.ts`, `src/providers/openai/conversation/turn-events.ts`
 
 ### Direct voice/Pi communication in expanded cards
 
 - PR: #35
 - Behavior: expanded Voice Context includes the exact startup text and refresh carryover. Compact Sent to Codex Live entries expose submitted Pi updates and control messages; voice-session cards expose instructions sent to Pi, and Sent to Pi entries reveal leftover transcript context. Audit entries are display-only, do not invalidate context refresh and omit the Live system prompt, model metadata and rewrite internals. Existing task and speech-transcript displays remain unchanged.
-- Files: `src/voice/{message-types,ui,session-messages}.ts`, `src/voice/controller/{context,sessions,start}.ts`, `src/voice/conversation/{session,turn-events}.ts`, `README.md`
+- Files: `src/{audit-entries,renderers}.ts`, `src/providers/openai/session-messages.ts`, `src/providers/openai/controller/{sessions,start}.ts`, `src/providers/openai/conversation/{session,turn-events}.ts`
 
 ### Hide redundant Codex Live forwarding audits
 
 - Source: fork WIP `59c22aa0`, refs #36. Upstream #575 supplies the equivalent deduplication of identical same-turn handoffs.
 - Behavior: forward Pi's typed input, progress and replies to Codex Live without adding extra audit cards for that content. Hidden controls, exact startup context, and original pre-rewrite delegation text remain inspectable. Existing saved audits keep their renderers.
-- Files: `src/voice/conversation/{session,turn-events}.ts`, `README.md`
+- Files: `src/providers/openai/conversation/{session,turn-events}.ts`
+
+## pi-codex-provider
+
+### Compact status line with 5h usage, 1-minute usage cache
+
+- Commits: `407c820`, `5edc924` (`FORK_MOD`)
+- Behavior: status line shows 5-hour usage next to weekly usage from one cached `/wham/usage` read, with shortened labels ("Codex", "Cache", no "left"). The V2 indicator and verbosity level are hidden. The usage cache lasts 1 minute.
+- Upstream status: five-hour extraction and display are upstream. Provider-specific usage and diagnostics moved from Codex Conversion to Codex Provider in upstream #639.
+- Files: `src/codex-usage/client.ts`, `src/extension/status.ts`, `src/diagnostics/{runtime.ts,AGENTS.md}`
+
+## pi-codex-conversion
+
+Paths below are relative to `packages/pi-codex-conversion/`.
 
 ### Leading system message ordering
 
@@ -144,15 +166,8 @@ Paths below are relative to `packages/pi-codex-conversion/`.
 ### Empty shortcut binding disables the shortcut
 
 - Commit: `e132fc8` (`FORK_MOD`)
-- Behavior: an empty or whitespace string for any of the eight voice or background-shell shortcut bindings disables it instead of falling back to the default. Disabled bindings are not registered, and the widget footer lists only enabled ones.
-- Files: `src/adapter/activation/config-{migration,normalize,values}.ts`, `src/extension/ui.ts`, `src/ui/background-bash-widget.ts`, `src/voice/{setup,shortcuts}.ts`
-
-### Compact status line with 5h usage, 1-minute usage cache
-
-- Commits: `407c820`, `5edc924` (`FORK_MOD`)
-- Behavior: status line shows 5-hour usage next to weekly usage from one cached `/wham/usage` read, with shortened labels ("Codex", "Cache", no "left"). The compact v2 indicator and verbosity level are hidden. The usage cache lasts 1 minute instead of 5.
-- Upstream status: five-hour extraction and display are included in 4.0.4. Compact labels, hidden indicators and the one-minute cache remain fork-owned.
-- Files: `src/codex-usage/{client,payload}.ts`, `src/adapter/activation/{state,tool-set}.ts`, `src/extension/{session-lifecycle,turn-lifecycle,ui}.ts`, `src/ui/status.ts`, `src/diagnostics/{runtime.ts,AGENTS.md}`, `README.md`
+- Behavior: blank background-shell bindings disable registration and disappear from the widget footer. Upstream Live Voice now owns and implements blank voice bindings, including migration from Codex Conversion.
+- Files: `src/adapter/activation/config-{migration,normalize,values}.ts`, `src/extension/ui.ts`, `src/ui/background-bash-widget.ts`
 
 ### Appended Codex system prompt file
 
@@ -164,14 +179,14 @@ Paths below are relative to `packages/pi-codex-conversion/`.
 ### Codex + Extra tools provider scope
 
 - Commit: `09c586f`
-- Behavior: mixed scope applies the full adapter to Codex and Responses-compatible providers, and exposes enabled standalone tools to providers on other APIs.
-- Files: `src/adapter/activation/{config-contract,config-normalizers,runtime-plan}.ts`, `src/ui/settings/{command,config-items-adapter}.ts`, `README.md`
+- Behavior: mixed scope applies the full toolkit to Codex and GPT models and listed Responses providers. Listed providers on other APIs receive selected standalone tools. Extra tools only exposes those tools across providers. Legacy Codex and configured keeps its standalone-only behavior on Codex, GPT, and listed Responses models when either flag is on. An explicit per-model rule overrides scope. Scope and provider lists migrate from `scope` to `toolkitScope` on save.
+- Files: `src/adapter/activation/{config-contract,config-document,config-file,config-migration,config-normalize,model-scope,runtime-plan}.ts`, `src/ui/settings/{config-items-adapter,config-items-tools}.ts`, `README.md`
 
 ### Standalone `apply_patch` replaces `edit` and `write`
 
 - Commit: `8710da4`
-- Behavior: when standalone `apply_patch` is exposed, Pi's builtin `edit` and `write` are hidden; disabling the adapter or the tool restores them.
-- Files: `src/adapter/activation/{activation,tool-set}.ts`, `src/ui/settings/config-items-tools.ts`, `README.md`
+- Behavior: standalone `apply_patch` hides Pi's builtin `edit` and `write` from requests and rejects stale top-level calls to them. Pi retains the underlying selections for branch replay and restores their visibility when patch is disabled.
+- Files: `src/adapter/activation/{activation,tool-set}.ts`, `src/extension/{events,tools}.ts`, `src/ui/settings/config-items-tools.ts`, `README.md`
 
 ### Cancelled Code Mode host setup is silent
 
@@ -182,7 +197,7 @@ Paths below are relative to `packages/pi-codex-conversion/`.
 ### Session adapter switch and `apply_patch` failure diagnostics
 
 - Commits: `352af15` (PR #15), `a563eca` (changeset restore); `FORK_MOD` in tests
-- Behavior: a session-local "Adapter enabled" toggle under `/codex` General settings. When off, all adapter overlays and tools are suppressed and the adapter's Codex provider is unregistered so stock Pi takes over; the setting is stored as a session entry and restored on branch navigation. Failed `apply_patch` results render the exact model-visible error and the full rejected patch, also in resumed sessions.
-- Historical: live-toggle guards for protected local and routed Remote Notes delivery were removed with upstream's legacy Remote mode in 4.0.5. The independent Notes extension is not disabled by PCC's session switch.
+- Behavior: the session-local "Adapter enabled" toggle under `/codex` General controls the toolkit, including its prompt appendix and standalone tools. The session entry restores the preference per branch. Codex Provider continues to own transport, developer-message projection and native compaction, including encrypted V2 checkpoint replay. Failed `apply_patch` results render the exact model-visible error and full rejected patch, including after resume.
+- Historical: through 0.0.118 the same switch unregistered the provider that Codex Conversion owned. Live-toggle guards for protected local and routed Remote Notes delivery were removed with upstream's legacy Remote mode in 4.0.5.
 - Fork-only files: `src/adapter/activation/session-state.ts`
-- Shared files: `src/adapter/activation/{runtime-plan,state}.ts`, `src/adapter/provider-request.ts`, `src/extension/{events,register,runtime,session-lifecycle,turn-lifecycle,ui}.ts`, `src/providers/{code-mode-proxy-provider,openai-codex-custom-provider}.ts`, `src/tools/apply-patch/{render-state,tool}.ts`, `src/ui/settings/{command,screen,screen/configuration}.ts`, `README.md`. Historical files: `src/context-management/{external-notes-remote,notes-response-projection}.ts`.
+- Shared files: `src/adapter/activation/{runtime-plan,state}.ts`, `src/extension/{register,session-lifecycle,ui}.ts`, `src/tools/apply-patch/{render-state,tool}.ts`, `src/ui/settings/{command,screen,screen/configuration}.ts`, `README.md`.

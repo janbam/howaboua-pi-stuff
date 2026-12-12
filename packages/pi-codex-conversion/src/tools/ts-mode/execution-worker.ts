@@ -11,7 +11,6 @@ import type {
 interface WorkerCallbacks {
 	output(items: RuntimeContentItem[]): void;
 	notify(text: string): void;
-	yield(): void;
 	request(
 		operation: "tool" | "import",
 		id: number,
@@ -81,9 +80,6 @@ export class TsExecutionWorker {
 					case "notify":
 						active.callbacks.notify(value.text);
 						break;
-					case "yield":
-						active.callbacks.yield();
-						break;
 					case "request": {
 						const request = this.request(value, active.callbacks);
 						this.requests.add(request);
@@ -107,13 +103,26 @@ export class TsExecutionWorker {
 			}
 		});
 		this.worker.once("error", fail);
-		this.worker.once("exit", (code, signal) =>
+		this.worker.once("exit", (code, signal) => {
+			if (
+				!this.stopPromise &&
+				this.worker.pid &&
+				process.platform !== "win32"
+			) {
+				try {
+					process.kill(-this.worker.pid, "SIGKILL");
+				} catch {
+					// Process group already gone.
+				}
+			}
+			this.worker.stdout?.destroy();
+			this.worker.stderr?.destroy();
 			fail(
 				new Error(
-					`TS worker stopped (${signal ?? code}); reduce retained data or increase the heap budget if it exhausted memory`,
+					`Notebook execution stopped unexpectedly (${signal ?? code}). Reduce retained data and restore with notebook restart.`,
 				),
-			),
-		);
+			);
+		});
 		for (const stream of [this.worker.stdout, this.worker.stderr]) {
 			stream?.setEncoding("utf8");
 			stream?.on("data", (text: string) =>
@@ -168,7 +177,11 @@ export class TsExecutionWorker {
 	}
 
 	private async stopTree(): Promise<void> {
-		if (this.worker.pid) {
+		if (
+			this.worker.pid &&
+			this.worker.exitCode === null &&
+			this.worker.signalCode === null
+		) {
 			if (process.platform === "win32") {
 				await new Promise<void>((resolve) =>
 					execFile(
@@ -233,8 +246,6 @@ function assertMessage(value: unknown): asserts value is TsWorkerMessage {
 			"TS execution returned an invalid response; restart the notebook from its durable checkpoint",
 		);
 	switch (value["kind"]) {
-		case "yield":
-			return;
 		case "error":
 			if (typeof value["error"] === "string") return;
 			break;
@@ -258,7 +269,9 @@ function assertMessage(value: unknown): asserts value is TsWorkerMessage {
 						((item["type"] === "input_text" &&
 							typeof item["text"] === "string") ||
 							(item["type"] === "input_image" &&
-								typeof item["image_url"] === "string")),
+								typeof item["image_url"] === "string") ||
+							(item["type"] === "input_audio" &&
+								typeof item["audio_url"] === "string")),
 				)
 			)
 				return;

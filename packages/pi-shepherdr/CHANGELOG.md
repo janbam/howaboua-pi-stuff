@@ -1,5 +1,44 @@
 # @howaboua/pi-shepherdr
 
+## 1.1.1
+
+- New reviewer profiles use the fetched upstream when the local base branch is strictly behind it, so reviews skip changes that have already landed. Explicit base choices still take precedence.
+
+## 1.1.0
+
+- **Breaking**: Dropped retired compatibility shims for very old pre-Agent-Comms sessions. Current Notes and Board sharing between agents is unaffected.
+- Improved Herdr Core startup connections, agent admission, and monitor reliability, and preserved aborted steering deliveries.
+- Simplified agent discovery prompts and supported switching subagent roles in place without restarting the worker.
+
+## 1.0.7
+
+- Updated the legacy source link to the renamed GitHub repository.
+
+- Remove the `help` action; use `agents()` or `{}` to discover actions and args.
+- Accept `wait: false` when delegating a task without waiting for its result.
+- Clarify missing action recovery.
+- Show why an agent request failed instead of marking it done.
+- Fixed remote agent actions such as `spawn` requiring a manual refresh after Herdr Core reconnects.
+- Clarified how to reconnect from the controller Pi session's `/herdr` panel and when to use `hc machine login`.
+- Fix remote saved-history reads that exceeded the 7 MiB response limit. Requires an updated Agent Comms.
+- Update spawned-agent Board thread checks and task prompts to the `read` action.
+- Fresh workers inherit Codex parent linkage and cache affinity with Pi Codex Provider installed without Pi Codex Conversion.
+- Fixed `agents` spawning from older worker sessions without a saved `/root` identity.
+- Fixed closed workers delaying shared `history` reads between live agents by 30–60 seconds during route discovery.
+
+## 1.0.6
+
+- Breaking: `send` takes `task` to delegate supervised work, or `message` to send a peer message. Use `wait: true` to wait for a task. Removed `assign`.
+- Breaking: `watch` requires `enabled: true` or `false`. Removed `unwatch`.
+- Breaking: `sharing` takes `operation: "attach" | "detach"` and `scope: "context" | "board" | "both"`. Removed the separate `attach` and `detach` actions.
+- Clarified when to use `agents`, `hc` and `herdr-app`.
+
+## 1.0.5
+
+- Shortened delegation help, agent receipts and recovery messages.
+- Final worker reports suggest following up on material uncertainties.
+- Herdr command help distinguishes automatic background exit reports from calls that need `hc wait`.
+
 ## 1.0.4
 
 - Shared Notes and Board recovery messages direct users to Agent Comms.

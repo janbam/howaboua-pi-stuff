@@ -1,3 +1,4 @@
+import { hasToolAudioHost } from "@howaboua/pi-codex-wire/audio";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -7,34 +8,35 @@ import { renderCodexStatus } from "../../ui/status.ts";
 import {
 	ALL_CODEX_ADAPTER_TOOL_NAMES,
 	isAdapterRuntime,
-	resolveCodexRuntimePlanForState,
-	type CodexRuntimePlan,
-	type ExtrasRuntimePlan,
+	resolveAdapterRuntimePlanForState,
+	type AdapterRuntimePlan,
+	type ActiveRuntimePlan,
+	type InactiveRuntimePlan,
 } from "./runtime-plan.ts";
 import type { AdapterState } from "./state.ts";
+import { nestedSelectionMigration } from "./native-nested-selection.ts";
 import {
-	APPLY_PATCH_REPLACED_TOOL_NAMES,
-	APPLY_PATCH_TOOL_NAME,
-	DEFAULT_TOOL_NAMES,
+	EXEC_TOOL_NAMES,
+	NESTED_ADAPTER_TOOL_NAMES,
+	READ_AUDIO_TOOL_NAME,
+	REPLACED_PI_TOOL_NAMES,
 	STATUS_KEY,
-	buildExtraToolsOnlyStatusText,
+	VIEW_IMAGE_TOOL_NAME,
 } from "./tool-set.ts";
 
 export function syncAdapter(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	state: AdapterState,
-): CodexRuntimePlan {
+): AdapterRuntimePlan {
 	state.availableToolNames = pi.getAllTools().map((tool) => tool.name);
-	const plan = resolveCodexRuntimePlanForState(ctx, state);
+	const plan = resolveAdapterRuntimePlanForState(ctx, state);
 	reconcileExternalToolLoadout(state, pi.getActiveTools());
 	const extensionTools =
-		state.enabled || plan.kind !== "inactive"
+		state.enabled || isAdapterRuntime(plan)
 			? getCodeModeExtensionToolSnapshot(pi, ctx, { refreshGates: true })
 			: { tools: [], allToolNames: [] };
-	if (plan.kind === "extras")
-		enableExtraTools(pi, ctx, state, plan, extensionTools);
-	else if (isAdapterRuntime(plan))
+	if (isAdapterRuntime(plan))
 		enableAdapter(pi, ctx, state, plan, extensionTools);
 	else disableAdapter(pi, ctx, state, plan, extensionTools);
 	return plan;
@@ -44,61 +46,16 @@ type ExtensionToolSnapshot = ReturnType<
 	typeof getCodeModeExtensionToolSnapshot
 >;
 
-function enableExtraTools(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-	state: AdapterState,
-	plan: ExtrasRuntimePlan,
-	extensionTools: ExtensionToolSnapshot,
-): void {
-	const changed = hasRuntimePlanChanged(state, plan);
-	const previousOwned =
-		state.adapterOwnedToolNames ?? ALL_CODEX_ADAPTER_TOOL_NAMES;
-	const owned = state.enabled
-		? mergeToolNames(previousOwned, plan.toolNames)
-		: plan.ownedToolNames;
-	if (!state.enabled)
-		state.previousToolNames = stripAdapterTools(pi.getActiveTools(), owned);
-	state.enabled = true;
-	const projectedTools = reconcileExtensionToolProjection(
-		state,
-		pi.getActiveTools(),
-		extensionTools,
-	);
-	// apply_patch supersedes Pi's edit and write; bash and read stay since extras bring no shell or read replacement.
-	// previousToolNames keeps the hidden builtins, so disabling or dropping apply_patch restores them.
-	const replaced = plan.toolNames.includes(APPLY_PATCH_TOOL_NAME)
-		? APPLY_PATCH_REPLACED_TOOL_NAMES
-		: [];
-	const tools = changed
-		? mergeToolNames(
-				restoreTools(
-					state.previousToolNames ?? DEFAULT_TOOL_NAMES,
-					projectedTools,
-					owned,
-				).filter((name) => !replaced.includes(name)),
-				plan.toolNames,
-			)
-		: projectedTools;
-	state.adapterOwnedToolNames = plan.toolNames;
-	applyRuntimeTools(pi, state, plan, tools);
-	if (ctx.hasUI)
-		ctx.ui.setStatus(
-			STATUS_KEY,
-			state.config.ui.statusLine
-				? buildExtraToolsOnlyStatusText(plan.toolNames, ctx.ui.theme)
-				: undefined,
-		);
-}
-
 function enableAdapter(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	state: AdapterState,
-	plan: Extract<CodexRuntimePlan, { kind: "normal" | "code" | "ts" | "vm" }>,
+	plan: ActiveRuntimePlan,
 	extensionTools: ExtensionToolSnapshot,
 ): void {
 	const changed = hasRuntimePlanChanged(state, plan);
+	const restoredNestedToolNames = state.suspendedNestedToolNames;
+	delete state.suspendedNestedToolNames;
 	const owned = state.enabled
 		? mergeToolNames(
 				state.adapterOwnedToolNames ?? plan.ownedToolNames,
@@ -114,16 +71,67 @@ function enableAdapter(
 		pi.getActiveTools(),
 		extensionTools,
 	);
+	const viewMediaActive =
+		projectedTools.includes("view_media") ||
+		extensionTools.tools.some((tool) => tool.name === "view_media");
 	let tools = projectedTools;
 	if (changed) {
-		const activeTools =
-			plan.kind === "normal"
-				? restoreTools(state.previousToolNames ?? [], projectedTools, owned)
-				: projectedTools;
-		tools = mergeAdapterTools(activeTools, plan.toolNames, owned);
+		// A restored Code selection carries its own optional tools, even before
+		// this instance has applied any loadout.
+		const hadExecLoadout = [
+			state.appliedRuntimeToolNames ?? [],
+			projectedTools,
+		].some((selection) =>
+			EXEC_TOOL_NAMES.every((name) => selection.includes(name)),
+		);
+		const migration =
+			!state.appliedRuntimeKind &&
+			EXEC_TOOL_NAMES.every((name) => projectedTools.includes(name))
+				? nestedSelectionMigration(ctx, projectedTools)
+				: undefined;
+		// Pi persists the admitted selection. Hide replaced declarations at request time.
+		tools = mergeToolNames(
+			plan.toolNames,
+			plan.nestedToolNames.filter(
+				(name) =>
+					!(viewMediaActive && name === VIEW_IMAGE_TOOL_NAME) &&
+					state.availableToolNames?.includes(name) &&
+					(migration === "all" ||
+						(migration === "audio" && name === READ_AUDIO_TOOL_NAME) ||
+						(hadExecLoadout
+							? projectedTools.includes(name)
+							: !restoredNestedToolNames ||
+								restoredNestedToolNames.includes(name))),
+			),
+			stripAdapterTools(projectedTools, owned),
+		);
+	}
+	if (viewMediaActive) {
+		tools = tools.filter((name) => name !== VIEW_IMAGE_TOOL_NAME);
+		state.viewImageDeferredForViewMedia = true;
+	} else if (state.viewImageDeferredForViewMedia) {
+		delete state.viewImageDeferredForViewMedia;
+		if (
+			state.availableToolNames?.includes(VIEW_IMAGE_TOOL_NAME) &&
+			!tools.includes(VIEW_IMAGE_TOOL_NAME)
+		)
+			tools = mergeToolNames(tools, [VIEW_IMAGE_TOOL_NAME]);
+	}
+	if (!hasToolAudioHost(pi, ctx)) {
+		if (tools.includes(READ_AUDIO_TOOL_NAME)) state.readAudioDeferred = true;
+		tools = tools.filter((name) => name !== READ_AUDIO_TOOL_NAME);
+	} else if (state.readAudioDeferred) {
+		delete state.readAudioDeferred;
+		if (state.availableToolNames?.includes(READ_AUDIO_TOOL_NAME))
+			tools = mergeToolNames(tools, [READ_AUDIO_TOOL_NAME]);
 	}
 	state.adapterOwnedToolNames = plan.ownedToolNames;
-	applyRuntimeTools(pi, state, plan, tools);
+	state.appliedRuntimeKind = plan.kind;
+	// The prepareLoadout hook needs the new runtime kind even if Pi already selected these names.
+	if (changed) pi.setActiveTools(tools);
+	else setActiveTools(pi, tools);
+	state.appliedRuntimeToolNames = [...plan.toolNames];
+	state.appliedActiveToolNames = [...pi.getActiveTools()];
 	renderCodexStatus(ctx, state, plan);
 }
 
@@ -131,25 +139,39 @@ function disableAdapter(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	state: AdapterState,
-	plan: CodexRuntimePlan,
+	plan: InactiveRuntimePlan,
 	extensionTools: ExtensionToolSnapshot,
 ): void {
 	const owned = state.adapterOwnedToolNames ?? plan.ownedToolNames;
+	const activeTools = pi.getActiveTools();
 	if (
 		state.enabled ||
-		(!(plan.kind === "inactive" && plan.missingToolNames) &&
-			pi.getActiveTools().some((name) => owned.includes(name)))
+		(!plan.missingToolNames &&
+			(plan.toolNames.length > 0 ||
+				activeTools.some((name) => owned.includes(name))))
 	) {
+		if (
+			state.appliedRuntimeKind ||
+			EXEC_TOOL_NAMES.every((name) => activeTools.includes(name))
+		)
+			state.suspendedNestedToolNames = mergeToolNames(
+				activeTools.filter((name) => NESTED_ADAPTER_TOOL_NAMES.includes(name)),
+				state.readAudioDeferred ? [READ_AUDIO_TOOL_NAME] : [],
+			);
 		const currentTools = state.enabled
-			? reconcileExtensionToolProjection(
-					state,
-					pi.getActiveTools(),
-					extensionTools,
-				)
-			: pi.getActiveTools();
+			? reconcileExtensionToolProjection(state, activeTools, extensionTools)
+			: activeTools;
 		// Registration cleanup has no prior loadout to restore, even after an earlier activation.
 		const previous = state.enabled ? (state.previousToolNames ?? []) : [];
-		setActiveTools(pi, restoreTools(previous, currentTools, owned));
+		// Keep Pi's selected built-ins for resume, and suppress duplicate image tools.
+		const restored = restoreTools(previous, currentTools, owned);
+		const standalone = plan.toolNames.filter(
+			(name) =>
+				state.availableToolNames?.includes(name) &&
+				!(name === VIEW_IMAGE_TOOL_NAME && restored.includes("view_media")),
+		);
+		delete state.appliedRuntimeKind;
+		setActiveTools(pi, mergeToolNames(restored, standalone));
 	}
 	state.enabled = false;
 	delete state.adapterOwnedToolNames;
@@ -158,10 +180,13 @@ function disableAdapter(
 	delete state.appliedRuntimeKind;
 	delete state.appliedRuntimeToolNames;
 	delete state.appliedActiveToolNames;
+	delete state.readAudioDeferred;
+	delete state.hiddenCodeModeToolNames;
+	delete state.viewImageDeferredForViewMedia;
 	if (ctx.hasUI)
 		ctx.ui.setStatus(
 			STATUS_KEY,
-			plan.kind === "inactive" && plan.missingToolNames
+			plan.missingToolNames
 				? `Codex adapter off: unavailable tools (${plan.missingToolNames.join(", ")}); check tool allowlist`
 				: undefined,
 		);
@@ -240,41 +265,13 @@ function reconcileExternalToolLoadout(
 
 function hasRuntimePlanChanged(
 	state: AdapterState,
-	plan: CodexRuntimePlan,
+	plan: AdapterRuntimePlan,
 ): boolean {
 	return (
 		!state.enabled ||
 		state.appliedRuntimeKind !== plan.kind ||
 		!sameToolList(state.appliedRuntimeToolNames ?? [], plan.toolNames)
 	);
-}
-
-function applyRuntimeTools(
-	pi: ExtensionAPI,
-	state: AdapterState,
-	plan: CodexRuntimePlan,
-	toolNames: string[],
-): void {
-	// Retain the native loadout in previousToolNames, but never run two code
-	// orchestrators or expose a second discovery path beside ALL_TOOLS.
-	let projected = toolNames;
-	if (plan.kind === "code" || plan.kind === "ts" || plan.kind === "vm") {
-		const nativeSearch = pi
-			.getAllTools()
-			.some(
-				(tool) =>
-					tool.name === "tool_search" &&
-					tool.sourceInfo?.path === "builtin:tool-search",
-			);
-		projected = toolNames.filter(
-			(name) =>
-				name !== "codemode" && !(nativeSearch && name === "tool_search"),
-		);
-	}
-	setActiveTools(pi, projected);
-	state.appliedRuntimeKind = plan.kind;
-	state.appliedRuntimeToolNames = [...plan.toolNames];
-	state.appliedActiveToolNames = [...pi.getActiveTools()];
 }
 
 function mergeToolNames(...groups: string[][]): string[] {
@@ -297,7 +294,7 @@ export function mergeAdapterTools(
 ): string[] {
 	const owned = new Set([...adapterTools, ...adapterOwnedTools]);
 	const preserved = activeTools.filter(
-		(name) => !DEFAULT_TOOL_NAMES.includes(name) && !owned.has(name),
+		(name) => !REPLACED_PI_TOOL_NAMES.includes(name) && !owned.has(name),
 	);
 	return [...adapterTools, ...preserved];
 }

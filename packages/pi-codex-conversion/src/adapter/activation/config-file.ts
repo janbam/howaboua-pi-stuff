@@ -5,24 +5,17 @@ import {
 	assertWritableConfig,
 	isRecord,
 	mergeConfigDocument,
-	needsConfigUpgrade,
-	removeLegacyBetaFields,
-	stampConfigDocument,
-	clearAbsentOwnedOptionals,
+	SETTINGS_VERSION,
 	writeConfigDocumentAtomic,
-	withoutProjectOnlyConfig,
-	withoutProjectOnlyDocument,
-	withoutGlobalOnlyDocument,
-	withoutDisabledProjectCacheKeepalive,
 } from "./config-document.ts";
-import { migrateCodexConversionConfig } from "./config-migration.ts";
 import {
-	normalizeAllProvidersMode,
-	resolveLegacyToolDetails,
-} from "./config-normalizers.ts";
-import { normalizeExecutionMode } from "./execution-mode.ts";
+	migrateToolkitSettings,
+	projectToolkitSettings,
+	readToolkitScope,
+	TOOLKIT_SCOPE_KEY,
+	TOOLKIT_STATUS_LINE_KEY,
+} from "./config-migration.ts";
 import {
-	DEFAULT_CODEX_CONVERSION_CONFIG,
 	normalizeCodexConversionConfig,
 	type CodexConversionConfig,
 } from "./config.ts";
@@ -41,7 +34,7 @@ export function readConfigDocument(
 	} catch (error) {
 		if (strict)
 			throw new Error(
-				`Cannot read global settings at ${configPath}. Correct the JSON or file permissions, then reload settings.`,
+				`Cannot read ${scope} settings at ${configPath}. Correct the JSON or file permissions, then reload settings.`,
 				{ cause: error },
 			);
 		const message = error instanceof Error ? error.message : String(error);
@@ -56,66 +49,70 @@ export function readCodexConversionConfig(
 	configPath: string,
 	strict = false,
 ): CodexConversionConfig {
-	return normalizeGlobalConfigDocument(
-		readConfigDocument(configPath, "global", strict),
+	const document = readConfigDocument(configPath, "global", strict);
+	return normalizeCodexConversionConfig(
+		isRecord(document)
+			? projectToolkitSettings(migrateToolkitSettings(document))
+			: undefined,
 	);
-}
-
-export function normalizeGlobalConfigDocument(
-	parsed: unknown,
-	upgradePath?: string,
-): CodexConversionConfig {
-	if (parsed === undefined)
-		return structuredClone(DEFAULT_CODEX_CONVERSION_CONFIG);
-	const current = migrateCodexConversionConfig(parsed);
-	if (upgradePath) persistConfigUpgrade(upgradePath, parsed, current, false);
-	const config = withoutProjectOnlyConfig(
-		normalizeCodexConversionConfig(current),
-	);
-	const voice =
-		isRecord(parsed) && isRecord(parsed["voice"]) ? parsed["voice"] : undefined;
-	if (typeof voice?.["audioSetupCompleted"] !== "boolean")
-		config.voice.audioSetupCompleted = true;
-	return config;
 }
 
 export function writeCodexConversionConfig(
 	config: CodexConversionConfig,
 	configPath: string,
 	folderScope = false,
+	preserveProjectImageDescriptionFallback = false,
 ): { ok: true } | { ok: false; error: string } {
 	try {
-		const normalizedConfig = normalizeCodexConversionConfig(
-			config,
-		) as unknown as Record<string, unknown>;
-		const normalized = folderScope
-			? withoutDisabledProjectCacheKeepalive(
-					withoutGlobalOnlyDocument(normalizedConfig),
-				)
-			: withoutProjectOnlyDocument(normalizedConfig);
-		let document = normalized;
-		let existing: unknown;
-		if (existsSync(configPath)) {
-			try {
-				existing = JSON.parse(readFileSync(configPath, "utf-8"));
-			} catch {
-				// An explicit settings save may replace an unreadable document.
-			}
-		}
-		if (isRecord(existing)) {
-			assertWritableConfig(existing);
-			document = mergeConfigDocument(existing, normalized);
-		}
-		document = folderScope
-			? withoutDisabledProjectCacheKeepalive(
-					withoutGlobalOnlyDocument(document),
-				)
-			: withoutProjectOnlyDocument(document);
-		clearAbsentOwnedOptionals(document, normalized, folderScope);
-		if (!config.notebook.profile && isRecord(document["notebook"]))
-			delete document["notebook"]["profile"];
-		cleanRetiredFields(document, folderScope);
-		writeConfigDocumentAtomic(configPath, stampConfigDocument(document));
+		const existing = readConfigDocument(
+			configPath,
+			folderScope ? "trusted project" : "global",
+			true,
+		);
+		const document = isRecord(existing) ? migrateToolkitSettings(existing) : {};
+		assertWritableConfig(document);
+		const { scope, ui, tools, ...toolkit } =
+			normalizeCodexConversionConfig(config);
+		const scopeDocument = readToolkitScope(document);
+		const { additionalProviders: _inheritedProviders, ...editableScope } =
+			scope;
+		const { statusLine, ...display } = ui;
+		const { imageDescriptionModel, ...toolFlags } = tools;
+		const { viewImageFallback: _blockedFallback, ...editableToolFlags } =
+			toolFlags;
+		const updated = mergeConfigDocument(document, {
+			...toolkit,
+			tools: !folderScope
+				? tools
+				: preserveProjectImageDescriptionFallback
+					? editableToolFlags
+					: toolFlags,
+			[TOOLKIT_SCOPE_KEY]: mergeConfigDocument(
+				scopeDocument,
+				// Folder saves carry their existing list from disk, never one inherited from Global.
+				folderScope ? editableScope : scope,
+			),
+			ui: { ...display, [TOOLKIT_STATUS_LINE_KEY]: statusLine },
+		});
+		// An unrelated edit must not activate Deno profiles in other projects.
+		if (
+			document["executionMode"] === "notebook" &&
+			toolkit.executionMode === "ts" &&
+			!toolkit.notebook.profile
+		)
+			updated["executionMode"] = "notebook";
+		if (!config.notebook.profile && isRecord(updated["notebook"]))
+			delete updated["notebook"]["profile"];
+		if (
+			!folderScope &&
+			imageDescriptionModel === undefined &&
+			isRecord(updated["tools"])
+		)
+			delete updated["tools"]["imageDescriptionModel"];
+		// A provider may still need the original version to interpret its legacy values.
+		if (existing === undefined) updated["settingsVersion"] = SETTINGS_VERSION;
+		assertConfigDocument(updated);
+		writeConfigDocumentAtomic(configPath, updated);
 		return { ok: true };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
@@ -126,76 +123,22 @@ export function writeCodexConversionConfig(
 	}
 }
 
-function cleanRetiredFields(
-	document: Record<string, unknown>,
-	folderScope: boolean,
-): void {
-	removeLegacyBetaFields(document);
-	delete document["voiceFeaturesOnly"];
-	const ui = document["ui"];
-	// Unmigrated project files can still inherit these global axes. An
-	// unrelated settings write must not discard them.
-	if (
-		isRecord(ui) &&
-		(folderScope ||
-			resolveLegacyToolDetails(ui["compactTools"], ui["codeModeDetails"]) !==
-				ui["toolDetails"])
-	) {
-		delete ui["compactTools"];
-		delete ui["codeModeDetails"];
-	}
-	const openai = document["openai"];
-	if (isRecord(openai)) delete openai["harnessIdentifierHeader"];
-	const compaction = document["compaction"];
-	if (isRecord(compaction))
-		for (const key of ["responsesCompaction", "portableSummary"])
-			delete compaction[key];
-	const notebook = document["notebook"];
-	if (isRecord(notebook)) {
-		delete notebook["journals"];
-		delete notebook["checkpointCleanup"];
-	}
-}
-
 export function persistConfigUpgrade(
 	path: string,
-	original: unknown,
-	migrated: unknown,
-	folderScope: boolean,
+	original: Record<string, unknown>,
+	next: Record<string, unknown>,
 ): void {
-	if (
-		!isRecord(original) ||
-		!needsConfigUpgrade(original) ||
-		!isRecord(migrated)
-	)
-		return;
+	if (isDeepStrictEqual(original, next)) return;
 	try {
-		// Validate what came from disk before translation or pruning can hide mistakes.
-		assertConfigDocument(original);
+		assertWritableConfig(original);
+		assertConfigDocument(next);
 		// Do not replace symlinks, or overwrite changes made since the read.
 		if (
 			!lstatSync(path).isFile() ||
 			!isDeepStrictEqual(JSON.parse(readFileSync(path, "utf8")), original)
 		)
 			return;
-		const document = structuredClone(migrated);
-		if (document["executionMode"] !== "notebook") {
-			const mode = normalizeExecutionMode(document["executionMode"]);
-			if (mode) document["executionMode"] = mode;
-		}
-		const scope = document["scope"];
-		if (isRecord(scope)) {
-			const mode = normalizeAllProvidersMode(scope["allProviders"]);
-			if (mode) scope["allProviders"] = mode;
-		}
-		// Older project files can still inherit the pre-preset global axes.
-		const oldUi = original["ui"];
-		const ui = document["ui"];
-		if (!folderScope && isRecord(oldUi) && isRecord(ui))
-			for (const key of ["compactTools", "codeModeDetails"])
-				if (key in oldUi) ui[key] = oldUi[key];
-		cleanRetiredFields(document, folderScope);
-		writeConfigDocumentAtomic(path, stampConfigDocument(document));
+		writeConfigDocumentAtomic(path, next);
 	} catch (error) {
 		console.warn(
 			`[pi-codex-conversion] Could not upgrade settings at ${path}: ${error instanceof Error ? error.message : String(error)}`,

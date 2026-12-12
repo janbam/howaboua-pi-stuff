@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { listWorkspaceDirs } from "./workspace-dirs.mjs";
 
 const root = process.cwd();
 const base = process.env.CHANGED_BASE || process.argv[2] || "HEAD~1";
@@ -23,20 +24,20 @@ const gitOptions = {
 const origin = spawnSync("git", ["remote", "get-url", "origin"], gitOptions);
 if (
 	origin.status === 0 &&
-	!/(?:\/|:)IgorWarzocha\/howaboua-pi-stuff(?:\.git)?\/?$/i.test(
+	!/(?:\/|:)IgorWarzocha\/howaboua-agent-stuff(?:\.git)?\/?$/i.test(
 		origin.stdout.trim(),
 	)
 )
 	process.exit(0);
 
 const aggregatePackageDirs = new Set([
-	"pi-stuff",
-	"pi-skills",
-	"pi-extensions",
+	"packages/pi-stuff",
+	"packages/pi-skills",
+	"packages/pi-extensions",
 ]);
 const diff = spawnSync(
 	"git",
-	["diff", "--name-only", `${base}...HEAD`],
+	["diff", "--name-only", "--no-renames", "-z", `${base}...HEAD`],
 	gitOptions,
 );
 if (diff.status !== 0) {
@@ -49,16 +50,17 @@ if (diff.status !== 0) {
 	process.exit(0);
 }
 
-const files = diff.stdout.split("\n").filter(Boolean);
-const packageChanged = files.some((file) => {
-	if (/^packages\/[^/]+\/CHANGELOG\.md$/.test(file)) return false;
-	const dir = /^packages\/([^/]+)\//.exec(file)?.[1];
-	if (!dir || aggregatePackageDirs.has(dir)) return false;
-	const manifest = join(root, "packages", dir, "package.json");
-	return (
-		existsSync(manifest) &&
-		JSON.parse(readFileSync(manifest, "utf8")).private !== true
-	);
+const files = diff.stdout.split("\0").filter(Boolean);
+const packageChanged = listWorkspaceDirs(root).some((dir) => {
+	if (
+		aggregatePackageDirs.has(dir) ||
+		!files.some(
+			(file) => file.startsWith(`${dir}/`) && file !== `${dir}/CHANGELOG.md`,
+		)
+	)
+		return false;
+	const manifest = join(root, dir, "package.json");
+	return JSON.parse(readFileSync(manifest, "utf8")).private !== true;
 });
 if (!packageChanged) process.exit(0);
 

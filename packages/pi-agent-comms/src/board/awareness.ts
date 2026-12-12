@@ -3,13 +3,33 @@ import type {
 	ExtensionAPI,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { boardBriefing } from "./briefing.js";
 import {
 	contextBriefingWindow,
 	recordContextBriefing,
 } from "./context-briefing.js";
-import { binding } from "./identity.js";
+import { resolvePiBoardServer } from "./config.js";
+import { binding, boardMode } from "./identity.js";
 import type { BoardAdapter } from "./integration.js";
+import { EXTERNAL_NOTICE } from "./runtime/external-admission.js";
+
+function boardBriefing(
+	member: boolean,
+	population: "empty" | "populated" | "unavailable",
+) {
+	const state =
+		population === "populated"
+			? "Read relevant board threads."
+			: population === "empty"
+				? "Shared board available; posts=none."
+				: "Shared board status unavailable; board {}→retry read when available.";
+	return [
+		state,
+		member ? "Follow your assigned scope." : "",
+		"Channels=workstreams; threads=focused topics, not catch-alls. Reuse matching threads/channels; distinct topics→separate threads, distinct coordination needs→new channels, not task/results. Read≠subscribe; threads→replies, channels→new threads",
+	]
+		.filter(Boolean)
+		.join(" ");
+}
 
 const OWNER = "shepherdr-board";
 const STATE = "shepherdr-board-awareness";
@@ -42,12 +62,17 @@ export class BoardAwareness {
 
 	refresh(ctx: ExtensionContext): AwarenessState {
 		const own = binding(ctx);
+		const mode = boardMode(ctx);
+		const server =
+			mode === "server" ? resolvePiBoardServer(own.ownerFolder) : undefined;
 		const signature = JSON.stringify([
 			own.boardId,
 			own.rootSessionId,
 			own.agentName,
 			own.upstream,
-			own.enabled,
+			mode,
+			server?.url,
+			server?.boardId,
 		]);
 		const saved = ctx.sessionManager
 			.getEntries()
@@ -68,19 +93,20 @@ export class BoardAwareness {
 	seen(ctx: ExtensionContext): string[] {
 		const own = binding(ctx);
 		return ctx.sessionManager.getEntries().flatMap((entry) => {
-			if (
-				entry.type !== "custom" ||
-				entry.customType !== "shepherdr-board-seen"
-			)
-				return [];
-			const data = entry.data as {
+			const receipt =
+				entry.type === "custom" && entry.customType === "shepherdr-board-seen"
+					? entry.data
+					: entry.type === "custom_message" &&
+						  entry.customType === EXTERNAL_NOTICE
+						? entry.details
+						: undefined;
+			const data = receipt as {
 				boardId?: string;
 				agentName?: string;
 				ids?: unknown;
 			};
 			return data?.boardId === own.boardId &&
-				(data.agentName === own.agentName ||
-					data.agentName === own.legacyAgentName) &&
+				data.agentName === own.agentName &&
 				Array.isArray(data.ids)
 				? data.ids.filter((id): id is string => typeof id === "string")
 				: [];
@@ -122,15 +148,16 @@ export class BoardAwareness {
 
 	async record(ctx: ExtensionContext, windowId?: string) {
 		const own = binding(ctx);
+		const mode = boardMode(ctx);
 		const state = this.refresh(ctx);
-		if (!own.enabled) return;
+		if (mode === "off") return;
 		const window = contextBriefingWindow(ctx, windowId);
 		const key = JSON.stringify([own.sessionId, window, state.epoch]);
 		await recordContextBriefing(this.pi, ctx, OWNER, key, async () => {
 			let population: "empty" | "populated" | "unavailable";
 			try {
 				const value = await this.read(ctx);
-				if (!binding(ctx).enabled) return;
+				if (boardMode(ctx) === "off") return;
 				if (
 					!value ||
 					typeof value !== "object" ||
@@ -146,11 +173,8 @@ export class BoardAwareness {
 				this.availability(ctx, error);
 			}
 			ctx.signal?.throwIfAborted();
-			if (!binding(ctx).enabled) return;
-			if (
-				binding(ctx).enabled !== own.enabled ||
-				this.refresh(ctx).epoch !== state.epoch
-			)
+			if (boardMode(ctx) === "off") return;
+			if (boardMode(ctx) !== mode || this.refresh(ctx).epoch !== state.epoch)
 				throw new Error("Board membership changed during its briefing");
 			const privateBriefing = this.privateBriefing();
 			return privateBriefing

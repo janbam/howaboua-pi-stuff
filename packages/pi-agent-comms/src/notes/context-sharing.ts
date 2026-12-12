@@ -7,7 +7,7 @@ import type {
 	ContextAgentBinding,
 	ContextAgentIdentity,
 } from "./agent-identity.js";
-import type { NoteSnapshotData, SerializedCachedResponse } from "./bridge.js";
+import type { NoteSnapshotData } from "./bridge.js";
 
 export type {
 	ContextAgentBinding,
@@ -21,7 +21,10 @@ export {
 	contextTargetAgent,
 	isContextAgentName,
 } from "./agent-identity.js";
-export type { ContextFamilyBindingOptions } from "./binding-startup.js";
+export interface ContextFamilyBindingOptions {
+	/** Caller asserts entries through this boundary were inherited by a new native fork, before child work. */
+	fork?: { lastInheritedEntryId: string };
+}
 export type { NoteSnapshotData } from "./bridge.js";
 
 export interface SharedContextRequest {
@@ -35,16 +38,13 @@ export interface SharedContextRequest {
 
 export type SharedContextResult = AgentToolResult<{
 	codexHistoryNotes: Record<string, unknown>;
-	externalNotesResponses?: SerializedCachedResponse[];
 }>;
 
-export type ContextRouter = ((
+export type ContextRouter = (
 	ctx: ExtensionContext,
 	request: SharedContextRequest,
 	signal?: AbortSignal,
-) => Promise<SharedContextResult | undefined>) & {
-	requiresRemoteScope?(ctx: ExtensionContext): boolean;
-};
+) => Promise<SharedContextResult | undefined>;
 
 export interface SavedSessionLocator {
 	machine: string;
@@ -60,15 +60,7 @@ export type SavedSessionLoader = ((
 	find?(threadId: string, signal?: AbortSignal): Promise<unknown>;
 };
 
-/** Remote checkpoints retain an authenticated address, never decrypted note contents. */
-export interface RemoteNoteReference {
-	protocol: 1;
-	storage: "remote";
-	timestamp: number;
-	identity: ContextAgentIdentity;
-	baseUrl: string;
-}
-export type AttachmentNotesData = NoteSnapshotData | RemoteNoteReference;
+export type AttachmentNotesData = NoteSnapshotData;
 
 export interface ContextSharingService {
 	protocol: 1;
@@ -85,7 +77,7 @@ export interface ContextSharingService {
 	bind(
 		ctx: ExtensionContext,
 		binding: unknown,
-		options?: import("./binding-startup.js").ContextFamilyBindingOptions,
+		options?: ContextFamilyBindingOptions,
 	): Promise<ContextAgentIdentity>;
 	/** Inspect an idle standalone owner for alias attachment without rebinding its identity. */
 	inspectAttachment?(
@@ -101,16 +93,6 @@ export interface ContextSharingService {
 		snapshot: unknown,
 		identity: ContextAgentIdentity,
 	): void;
-	verifyAttachmentAccess?(
-		ctx: ExtensionContext,
-		snapshot: unknown,
-	): Promise<void>;
-	executeRemoteAttachment?(
-		ctx: ExtensionContext,
-		reference: unknown,
-		request: SharedContextRequest,
-		signal?: AbortSignal,
-	): Promise<SharedContextResult>;
 	/** Parse only the verified owner's persisted active note branch. */
 	parseAttachmentNotes?(
 		entries: unknown,

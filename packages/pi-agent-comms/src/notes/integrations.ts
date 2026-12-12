@@ -1,18 +1,13 @@
 import type {
 	AgentToolResult,
 	ExtensionAPI,
-	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { annotateDeveloperMessage } from "../developer-message-metadata.js";
 import type { NotesActivation } from "./activation.js";
+import { registerNotesCompactionProtocol } from "./compaction-protocol.js";
 import type { NotesLifecycle } from "./lifecycle.js";
-import {
-	HISTORY_USAGE,
-	NOTES_NESTED_SCHEMA,
-	NOTES_USAGE,
-} from "./tool-contracts.js";
+import { NOTES_NESTED_SCHEMA } from "./tool-contracts.js";
 import type { createTools } from "./tools.js";
-import { projectTreeCheckpointBranch } from "./tree-checkpoint.js";
-import { projectTreeHandoffBranch } from "./tree-handoff-read.js";
 import type { WindowCheckpoints } from "./window-checkpoint.js";
 
 export async function registerNotesToolIntegrations(
@@ -21,6 +16,7 @@ export async function registerNotesToolIntegrations(
 	registration: ReturnType<typeof createTools>,
 ) {
 	const { tools, requestContext } = registration;
+	lifecycle.prepareReminder = annotateDeveloperMessage;
 	let refreshNested = () => {};
 	try {
 		const { adaptToolForCodeMode, registerCodeModeExtensionTools } =
@@ -45,7 +41,7 @@ export async function registerNotesToolIntegrations(
 					!context.toolCallId
 				)
 					throw new Error(
-						"Context rollover is unavailable in this call. Save notes and call new_context directly.",
+						"Rollover unavailable in this call. Save notes, then call new_context directly.",
 					);
 				const output = await requestContext(
 					context.toolCallId,
@@ -70,14 +66,22 @@ export async function registerNotesToolIntegrations(
 					...tools
 						.filter((tool) => tool.name === "notes" || tool.name === "history")
 						.map((tool) => ({
-							...adaptToolForCodeMode(tool, {
-								discovery: "help",
-								usage: tool.name === "notes" ? NOTES_USAGE : HISTORY_USAGE,
-								opaqueResult: tool.name === "notes",
-								...(tool.name === "history"
-									? { resultValue: historyResultValue }
-									: {}),
-							}),
+							...adaptToolForCodeMode(
+								{
+									...tool,
+									description:
+										tool.name === "notes"
+											? "Session notes across compactions and peers"
+											: "Search or read past conversation",
+								},
+								{
+									discovery: "empty",
+									inputOptional: true,
+									...(tool.name === "notes"
+										? { opaqueResult: true }
+										: { deferLoading: true, resultValue: historyResultValue }),
+								},
+							),
 							// Nested callers type-check before Pi prepares the input.
 							...(tool.name === "notes"
 								? { inputSchema: NOTES_NESTED_SCHEMA }
@@ -89,9 +93,6 @@ export async function registerNotesToolIntegrations(
 		);
 		refreshNested = registration.refresh;
 		pi.on("session_shutdown", () => registration.unregister());
-		const { withCodexDeveloperMessageDetails } =
-			await import("@howaboua/pi-codex-conversion/developer-messages");
-		lifecycle.prepareReminder = withCodexDeveloperMessageDetails;
 	} catch (error) {
 		if (!optionalPccMissing(error)) throw error;
 	}
@@ -110,54 +111,25 @@ function historyResultValue(result: AgentToolResult<unknown>): unknown {
 	return { content: result.content };
 }
 
-export async function registerNotesCompactionIntegration(
+export function registerNotesCompactionIntegration(
 	pi: ExtensionAPI,
 	activation: NotesActivation,
 	lifecycle: NotesLifecycle,
 	checkpoints: WindowCheckpoints,
 ) {
-	let prepareProviderWindow:
-		| ((ctx: ExtensionContext) => Promise<void>)
-		| undefined;
-	const prepareCompaction = (
-		event: import("@earendil-works/pi-coding-agent").SessionBeforeCompactEvent,
-		ctx: ExtensionContext,
-	) =>
-		activation.available
-			? (checkpoints.prepare(event, ctx) ?? lifecycle.beforeCompact(event, ctx))
-			: undefined;
-	try {
-		const {
-			registerCompactionPreparation,
-			registerContextBranchProjection,
-			prepareContextWindow,
-		} = await import("@howaboua/pi-codex-conversion/compaction");
-		prepareProviderWindow = (ctx) => prepareContextWindow(pi, ctx);
-		const registration = registerCompactionPreparation(pi, prepareCompaction);
-		const stopProjection = registerContextBranchProjection(pi, (entries, ctx) =>
+	return registerNotesCompactionProtocol(
+		pi,
+		(event, ctx) =>
 			activation.available
-				? projectTreeHandoffBranch(
-						lifecycle.windows.projectBranch(
-							projectTreeCheckpointBranch(
-								entries,
-								ctx.sessionManager.getEntries(),
-							),
-						),
-					)
-				: entries,
-		);
-		pi.on("session_shutdown", stopProjection);
-		pi.on("session_before_compact", registration.prepare);
-		pi.on("session_shutdown", () => registration.dispose());
-	} catch (error) {
-		if (!optionalPccMissing(error)) throw error;
-		pi.on("session_before_compact", prepareCompaction);
-	}
-
-	return prepareProviderWindow;
+				? (checkpoints.prepare(event, ctx) ??
+					lifecycle.beforeCompact(event, ctx))
+				: undefined,
+		(entries) =>
+			activation.available ? lifecycle.windows.projectBranch(entries) : entries,
+	);
 }
 
-export function optionalPccMissing(error: unknown): boolean {
+function optionalPccMissing(error: unknown): boolean {
 	return (
 		error instanceof Error &&
 		"code" in error &&

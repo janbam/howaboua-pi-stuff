@@ -150,6 +150,9 @@ export class CodeModeDelegateRuntime {
 				String(requestId),
 				controller,
 			);
+		} catch (error) {
+			this.executor.recordFailure(cellId, toolName, String(requestId), error);
+			throw error;
 		} finally {
 			this.controllers.delete(key);
 		}
@@ -180,12 +183,13 @@ export class CodeModeDelegateRuntime {
 		const cellId = invocation.cell_id;
 		const toolName = codeModeNameForToolIdentity(invocation.tool_name);
 		const input = invocation?.input;
+		const traceId = String(invocation?.runtime_tool_call_id ?? message.id);
 		try {
 			const result = await this.executor.invoke(
 				cellId,
 				toolName,
 				input,
-				String(invocation?.runtime_tool_call_id ?? message.id),
+				traceId,
 				controller,
 			);
 			this.respond(message.id, {
@@ -193,6 +197,7 @@ export class CodeModeDelegateRuntime {
 				value: { type: "tool/result", result },
 			});
 		} catch (error) {
+			this.executor.recordFailure(cellId, toolName, traceId, error);
 			this.respond(message.id, {
 				status: "error",
 				message: error instanceof Error ? error.message : String(error),

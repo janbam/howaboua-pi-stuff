@@ -16,7 +16,7 @@ test("normalization preserves the default-on prompt appendix and mixed provider 
 	assert.equal(
 		normalizeCodexConversionConfig({
 			scope: { allProviders: "codex-plus-extras" },
-		}).scope.allProviders,
+		}).scope.mode,
 		"codex-plus-extras",
 	);
 });

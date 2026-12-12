@@ -1,7 +1,5 @@
-import type {
-	CodexPromptMode,
-	PiSystemPromptOptions,
-} from "./build-system-prompt.ts";
+import type { ExecutionMode } from "../adapter/activation/execution-mode.ts";
+import type { PiSystemPromptOptions } from "./build-system-prompt.ts";
 
 const PI_DEFAULT_GUIDELINES = new Set([
 	"Use bash for file operations like ls, rg, find",
@@ -9,183 +7,116 @@ const PI_DEFAULT_GUIDELINES = new Set([
 	"Show file paths clearly when working with files",
 ]);
 
-const RUNTIME_IDENTITY_GUIDELINE = "Pi; Codex-native tools";
-export const GENERAL_GUIDELINES = [
-	"Own task to completion; resolve recoverable blockers, continue independent work",
-	"Ask ONLY if missing info or authorization changes action; report genuine blockers",
-	"Clear request→act, don't offer; implied correction→fix unless explanation only",
-	"Don't invent blockers; distinguish real requirements from self-imposed precautions or limits",
-	"State supported conclusions directly; caveats ONLY if they change answer/next action",
-] as const;
+export function formatRuntimeGuidelines(
+	options: PiSystemPromptOptions,
+	config: {
+		executionMode: ExecutionMode;
+		heavySystemPromptOverwrite: boolean;
+		replacePiScaffold: boolean;
+		piPackageRoot?: string;
+		shell?: string | undefined;
+		nestedTools: readonly string[];
+		customization: string;
+	},
+): string {
+	const {
+		executionMode,
+		heavySystemPromptOverwrite,
+		replacePiScaffold,
+		shell,
+		piPackageRoot,
+	} = config;
+	const active = new Set(options.selectedTools);
+	const rules: string[] = [];
+	const add = (plain: string, compact: string) =>
+		rules.push(heavySystemPromptOverwrite ? compact : plain);
 
-const SHELL_GUIDELINE = "Shell→exec_command; largeoutput→sourcefilter";
-const TTY_GUIDELINE = "tty=true ONLY for input/persistent processes";
-const EDIT_GUIDELINE =
-	"Text edits/creates/deletes/moves→apply_patch; oversized→split";
-const CONCURRENCY_GUIDELINE = "Independent calls→parallel when practical";
-
-const CODE_MODE_GUIDELINES = [
-	"JS tool calls: bind complex strings first. Preserve literal ${...} and backticks in payloads. Check quotes, commas and closing delimiters before sending.",
-	"Related calls→one JS cell; branch/loop on results; text()→outcome, blocker or decision needed",
-];
-const NOTEBOOK_SHELL_GUIDELINE =
-	"Canonical artifacts→files; shell state across tools.exec_command→files/args";
-const TS_MODE_GUIDELINES = [
-	"MAY reuse verified globals",
-	"Task done→clean up retained bindings",
-	...CODE_MODE_GUIDELINES,
-	"Manage state: notebook({})",
-	NOTEBOOK_SHELL_GUIDELINE,
-	"Normal cells→serial; error→inspect state BEFORE retry",
-	"Restart→recreate reported unsaved values",
-];
-const VM_MODE_GUIDELINES = [
-	"MAY reuse verified bindings",
-	...CODE_MODE_GUIDELINES,
-];
-
-const CODE_MODE_REPLACED_GUIDELINES = new Set([
-	TTY_GUIDELINE,
-	EDIT_GUIDELINE,
-	CONCURRENCY_GUIDELINE,
-]);
-const OBSOLETE_GUIDELINE =
-	"Prefer the apply_patch tool; use shell apply_patch only when chaining edits with other shell steps";
-
-const STATIC_CODEX_GUIDELINES_BY_KEY = new Map([
-	...[
-		RUNTIME_IDENTITY_GUIDELINE,
-		...GENERAL_GUIDELINES,
-		SHELL_GUIDELINE,
-		...CODE_MODE_REPLACED_GUIDELINES,
-		...CODE_MODE_GUIDELINES,
-		...TS_MODE_GUIDELINES,
-		...VM_MODE_GUIDELINES,
-	].map((guideline) => [guideline, guideline] as const),
-	["Use tty=true for dev servers, watchers, REPLs, and prompts", TTY_GUIDELINE],
-	["Use tty=true for interactive commands", TTY_GUIDELINE],
-]);
-
-function withoutCosmeticTerminalPeriod(value: string): string {
-	return value.endsWith(".") && !value.endsWith("..")
-		? value.slice(0, -1)
-		: value;
-}
-
-function buildCodexGuidelines(
-	mode: CodexPromptMode,
-	selectedTools: readonly string[],
-	piPackageRoot?: string,
-	nestedTools: readonly string[] = [],
-): string[] {
-	const active = new Set(selectedTools);
-	const guidelines: string[] = [
-		RUNTIME_IDENTITY_GUIDELINE,
-		...GENERAL_GUIDELINES,
-	];
-	if (mode === "normal") {
-		if (active.has("exec_command"))
-			guidelines.push(SHELL_GUIDELINE, TTY_GUIDELINE);
-		if (active.has("apply_patch")) guidelines.push(EDIT_GUIDELINE);
-		guidelines.push(CONCURRENCY_GUIDELINE);
-	} else if (
+	if (replacePiScaffold)
+		rules.push(
+			...options.selectedTools
+				.filter((name) => !options.hiddenTools.includes(name))
+				.flatMap((name) => options.toolGuidelines[name] ?? []),
+			...options.promptGuidelines,
+		);
+	if (
 		active.has("exec") &&
 		active.has("wait") &&
-		(mode !== "ts" || active.has("notebook"))
+		(executionMode !== "ts" || active.has("notebook"))
 	) {
-		const rules =
-			mode === "ts"
-				? TS_MODE_GUIDELINES
-				: mode === "vm"
-					? VM_MODE_GUIDELINES
-					: CODE_MODE_GUIDELINES;
-		guidelines.push(
-			...rules.filter(
-				(rule) =>
-					rule !== NOTEBOOK_SHELL_GUIDELINE ||
-					nestedTools.includes("exec_command"),
-			),
+		const language = executionMode === "ts" ? "TypeScript" : "JavaScript";
+		const shortLanguage = executionMode === "ts" ? "TS" : "JS";
+		if (executionMode !== "code")
+			add("You may reuse verified bindings.", "Reuse verified bindings only");
+		add(
+			`Bind complex strings before calling tools from ${language}. Avoid template literals when content has backticks, escapes, or interpolation; use a line array or non-colliding quotes. Check quotes, commas, and closing delimiters before sending.`,
+			`${shortLanguage} calls: bind complex strings first; avoid template literals when content has backticks, escapes, or interpolation→line array or non-colliding quotes; check quotes, commas, delimiters`,
 		);
+		add(
+			`Use ${language} for computation, data transformation, and tool orchestration. Combine related calls and branch or loop on their results. Use text() to show the outcome, a blocker, or a decision needed.`,
+			`${shortLanguage}→compute, transform, orchestrate tools; batch related calls, branch/loop on results; text()→outcome, blocker or decision`,
+		);
+		if (executionMode === "ts") {
+			add(
+				"Use notebook({}) to manage state. Clean up retained bindings when the task is done.",
+				"State→notebook({}); task done→clean up bindings",
+			);
+			if (config.nestedTools.includes("exec_command"))
+				add(
+					"Keep canonical artifacts in files. Pass shell state between exec_command calls through files or arguments.",
+					"Canonical artifacts→files; shell state across exec_command→files or args",
+				);
+			add(
+				"Run ordinary cells serially. Inspect state after an error before retrying. After a restart, recreate any reported unsaved values.",
+				"Ordinary cells→serial; error→inspect state before retry; restart→recreate reported unsaved values",
+			);
+		}
 	}
 	if (piPackageRoot)
-		guidelines.push(
-			`Pi customization or integration: list ${piPackageRoot} before implementing`,
+		rules.push(
+			`Pi customization or integration→list ${piPackageRoot} before implementing`,
 		);
-	return guidelines;
-}
-
-export function mergeCodexGuidelines(
-	base: readonly string[],
-	mode: CodexPromptMode,
-	options: {
-		removePiDefaults?: boolean;
-		piPackageRoot?: string;
-		selectedTools?: readonly string[];
-		nestedTools?: readonly string[];
-	} = {},
-): string[] {
-	const merged: string[] = [];
-	const seen = new Set<string>();
-	const add = (value: string): void => {
-		const trimmed = value.trim();
-		const canonical =
-			STATIC_CODEX_GUIDELINES_BY_KEY.get(
-				withoutCosmeticTerminalPeriod(trimmed),
-			) ?? trimmed;
-		const key = withoutCosmeticTerminalPeriod(canonical);
-		if (!canonical || seen.has(key) || key === OBSOLETE_GUIDELINE) return;
-		if (options.removePiDefaults && PI_DEFAULT_GUIDELINES.has(key)) return;
-		if (mode !== "normal" && CODE_MODE_REPLACED_GUIDELINES.has(key)) return;
-		seen.add(key);
-		merged.push(canonical);
-	};
-	for (const guideline of base) add(guideline);
-	for (const guideline of buildCodexGuidelines(
-		mode,
-		options.selectedTools ?? [],
-		options.piPackageRoot,
-		options.nestedTools,
-	))
-		add(guideline);
-	return merged;
-}
-
-export function selectedToolGuidelines(
-	options: PiSystemPromptOptions,
-): string[] {
-	return options.selectedTools
-		.filter((name) => !options.hiddenTools.includes(name))
-		.flatMap((name) => options.toolGuidelines[name] ?? []);
-}
-
-export function formatGuidelines(
-	guidelines: readonly string[],
-	shell?: string,
-	customization?: string,
-): string {
+	if (shell) {
+		const name = shell.replace(/\\/g, "/").split("/").pop()?.toLowerCase();
+		if (name === "fish" || name === "fish.exe") {
+			add(
+				`The shell is ${shell}. Follow fish syntax: assign variables with set name val (not name=val), read exit status from $status (not $?), and pass literal multiline text with single-quoted strings or printf instead of heredocs.`,
+				`Shell=${shell}; set name val (not name=val); exit status→$status (not $?); no heredocs→single-quoted strings or printf`,
+			);
+		} else if (
+			name === "pwsh" ||
+			name === "pwsh.exe" ||
+			name === "powershell" ||
+			name === "powershell.exe"
+		) {
+			const winPs = name === "powershell" || name === "powershell.exe";
+			add(
+				`The shell is ${shell}. Follow PowerShell syntax: pass literal text via single quotes or single-quoted here-strings (@'...'@), not <<'EOF' or JSON.stringify(); check native exit codes with $LASTEXITCODE (not boolean $?)${winPs ? "; use curl.exe instead of the curl alias" : ""}.`,
+				`Shell=${shell}; literal text→single quotes or @'...'@ (not <<'EOF'/JSON.stringify()); native exit code→$LASTEXITCODE (not $?)${winPs ? "; curl.exe not curl" : ""}`,
+			);
+		} else if (name === "cmd" || name === "cmd.exe") {
+			add(
+				`The shell is ${shell}. Follow cmd syntax: single quotes and heredocs are unsupported, check exit status with %ERRORLEVEL%, and pass complex or multiline text via files or stdin.`,
+				`Shell=${shell}; no single quotes/heredocs; exit status→%ERRORLEVEL%; complex text→files or stdin`,
+			);
+		} else {
+			const zsh = name === "zsh" || name === "zsh.exe";
+			add(
+				`The shell is ${shell}. Follow its syntax and quoting rules. Pass literal text with backticks, $, or quotes via single quotes or a single-quoted heredoc (<<'EOF'), not JSON.stringify() double quotes.${zsh ? " Quote globs and URLs containing *, ?, or [...] so unmatched patterns do not fail. Capture the exit status with rc=$?." : ""}`,
+				`Shell=${shell}; literal text with backticks/$/quotes→single quotes or <<'EOF', not JSON.stringify()${zsh ? "; quote globs/URLs (*,?,[...]); exit status→rc=$?" : ""}`,
+			);
+		}
+	}
+	if (config.customization) rules.push(config.customization);
 	return [
-		...guidelines,
-		shell ? formatShellContext(shell) : undefined,
-		customization,
-	]
-		.filter(Boolean)
-		.join("\n");
-}
-
-export function withoutCodexGuidelines(
-	guidelines: readonly string[],
-): string[] {
-	return guidelines.filter((guideline) => {
-		const key = withoutCosmeticTerminalPeriod(guideline.trim());
-		return (
-			!STATIC_CODEX_GUIDELINES_BY_KEY.has(key) && key !== OBSOLETE_GUIDELINE
-		);
-	});
-}
-
-function formatShellContext(shell: string): string {
-	const shellName = shell.replace(/\\/g, "/").split("/").pop()?.toLowerCase();
-	const zshGuidance =
-		shellName === "zsh" || shellName === "zsh.exe" ? "; capture $? as rc" : "";
-	return `Shell=${shell}; obey syntax/quoting/variablerules${zshGuidance}`;
+		...new Set(
+			rules
+				.map((rule) => rule.trim())
+				.filter(
+					(rule) =>
+						rule &&
+						(!replacePiScaffold ||
+							!PI_DEFAULT_GUIDELINES.has(rule.replace(/\.$/, ""))),
+				),
+		),
+	].join("\n");
 }

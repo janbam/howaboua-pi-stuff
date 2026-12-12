@@ -65,7 +65,7 @@ export interface BridgeSessionRuntime {
 		signal?: AbortSignal,
 	): Promise<void>;
 	write(session: BridgeExecSession, chars: string): Promise<void>;
-	terminate(session: BridgeExecSession): Promise<void>;
+	terminate(session: BridgeExecSession): Promise<boolean>;
 	shutdown(): Promise<void>;
 }
 
@@ -74,6 +74,7 @@ export function createBridgeSessionRuntime(
 ): BridgeSessionRuntime {
 	const bridge = createExecBridgeClient(binaryPath);
 	let pollQueue = Promise.resolve();
+	const sessionPollQueues = new WeakMap<BridgeExecSession, Promise<void>>();
 
 	function setClosedExitCode(
 		session: BridgeExecSession,
@@ -81,12 +82,9 @@ export function createBridgeSessionRuntime(
 		signal?: string | null,
 	): void {
 		if (session.exitCode !== undefined && session.exitCode !== null) return;
-		if (session.terminating) {
-			session.exitCode =
-				code && code !== 0 ? code : signal ? 128 + signalNumber(signal) : 143;
-			return;
-		}
-		session.exitCode = code ?? (signal ? 128 + signalNumber(signal) : 1);
+		session.exitCode =
+			code ??
+			(signal ? 128 + signalNumber(signal) : session.terminating ? 143 : 1);
 	}
 
 	async function poll(
@@ -95,30 +93,42 @@ export function createBridgeSessionRuntime(
 		waitMs = 0,
 		maxBytes?: number,
 	): Promise<void> {
-		if (!hooks.isOwned(session) || session.finalized) return;
-		const response = await bridge.request<BridgeReadResponse>({
-			op: "read",
-			process_id: session.processId,
-			after_seq: session.lastSeq,
-			max_bytes: maxBytes,
-			wait_ms: waitMs,
+		const previous = sessionPollQueues.get(session) ?? Promise.resolve();
+		let release!: () => void;
+		const current = new Promise<void>((resolve) => {
+			release = resolve;
 		});
-		for (const chunk of response.chunks ?? []) {
-			hooks.onOutput(
-				session,
-				session.outputDecoders[chunk.stream].write(chunkToBytes(chunk.chunk)),
-			);
-			session.lastSeq = Math.max(session.lastSeq, chunk.seq);
-		}
-		session.lastSeq = Math.max(session.lastSeq, response.nextSeq - 1);
-		if (response.closed) {
-			if (!session.outputDecodersFlushed) {
-				session.outputDecodersFlushed = true;
-				for (const decoder of Object.values(session.outputDecoders))
-					hooks.onOutput(session, decoder.end());
+		sessionPollQueues.set(session, current);
+		await previous;
+		try {
+			if (!hooks.isOwned(session) || session.finalized) return;
+			const response = await bridge.request<BridgeReadResponse>({
+				op: "read",
+				process_id: session.processId,
+				after_seq: session.lastSeq,
+				max_bytes: maxBytes,
+				wait_ms: waitMs,
+			});
+			for (const chunk of response.chunks ?? []) {
+				if (chunk.seq <= session.lastSeq) continue;
+				hooks.onOutput(
+					session,
+					session.outputDecoders[chunk.stream].write(chunkToBytes(chunk.chunk)),
+				);
+				session.lastSeq = chunk.seq;
 			}
-			setClosedExitCode(session, response.exitCode);
-			hooks.onExit(session);
+			session.lastSeq = Math.max(session.lastSeq, response.nextSeq - 1);
+			if (response.closed) {
+				if (!session.outputDecodersFlushed) {
+					session.outputDecodersFlushed = true;
+					for (const decoder of Object.values(session.outputDecoders))
+						hooks.onOutput(session, decoder.end());
+				}
+				setClosedExitCode(session, response.exitCode);
+				hooks.onExit(session);
+			}
+		} finally {
+			release();
 		}
 	}
 
@@ -210,7 +220,7 @@ export function createBridgeSessionRuntime(
 					arg0: null,
 				});
 				session.started = true;
-				if (signal?.aborted) {
+				if (signal?.aborted && !session.terminating) {
 					session.terminating = true;
 					await bridge.request({
 						op: "terminate",
@@ -254,14 +264,23 @@ export function createBridgeSessionRuntime(
 		poll,
 		waitForStartup,
 		write: async (session, chars) => {
-			await bridge.request({
+			const response = await bridge.request<{ status?: string }>({
 				op: "write",
 				process_id: session.processId,
 				chunk: Array.from(Buffer.from(chars, "utf8")),
 			});
+			if (response.status && response.status !== "accepted") {
+				throw new Error(
+					`Cannot write stdin to process session ${session.id} (${response.status})`,
+				);
+			}
 		},
 		terminate: async (session) => {
-			await bridge.request({ op: "terminate", process_id: session.processId });
+			const { running } = await bridge.request<{ running: boolean }>({
+				op: "terminate",
+				process_id: session.processId,
+			});
+			return running;
 		},
 		shutdown: () => bridge.shutdown(),
 	};

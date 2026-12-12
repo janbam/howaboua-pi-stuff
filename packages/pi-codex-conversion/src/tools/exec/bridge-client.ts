@@ -41,7 +41,7 @@ function appendBoundedText(current: string, next: string): string {
 		: combined;
 }
 
-export function formatExecBridgeExitError(
+function formatExecBridgeExitError(
 	stderr: string,
 	code?: number | null | undefined,
 	signal?: NodeJS.Signals | null | undefined,
@@ -54,10 +54,10 @@ export function formatExecBridgeExitError(
 				? `signal ${signal}`
 				: undefined;
 	const prefix = status
-		? `exec_bridge exited (${status})`
-		: "exec_bridge exited";
+		? `Shell execution exited (${status})`
+		: "Shell execution exited";
 	const message = detail ? `${prefix}: ${detail}` : prefix;
-	return formatNativeBinaryError("exec_bridge", message);
+	return formatNativeBinaryError("Shell execution", message);
 }
 
 function formatExecBridgeWriteError(
@@ -67,7 +67,7 @@ function formatExecBridgeWriteError(
 ): string {
 	const detail = stderr.trim();
 	return formatNativeBinaryError(
-		"exec_bridge",
+		"Shell execution",
 		detail ? `${error.message}: ${detail}` : error,
 		{ startupWriteFailure },
 	);
@@ -97,35 +97,40 @@ export function createExecBridgeClient(
 		pendingBridgeRequests.clear();
 	}
 
+	function processBridgeLine(rawLine: string): void {
+		const line = rawLine.trim();
+		if (!line) return;
+		let response: BridgeResponse;
+		try {
+			response = JSON.parse(line) as BridgeResponse;
+		} catch {
+			return;
+		}
+		const pending = pendingBridgeRequests.get(response.request_id);
+		if (!pending) return;
+		pendingBridgeRequests.delete(response.request_id);
+		bridgeResponded = true;
+		pending.resolve(response);
+	}
+
 	function handleStdout(data: Buffer): void {
 		bridgeLineBuffer += bridgeStdoutDecoder.write(data);
 		for (;;) {
 			const newline = bridgeLineBuffer.indexOf("\n");
 			if (newline === -1) break;
-			const line = bridgeLineBuffer.slice(0, newline).trim();
+			const line = bridgeLineBuffer.slice(0, newline);
 			bridgeLineBuffer = bridgeLineBuffer.slice(newline + 1);
-			if (!line) continue;
-			let response: BridgeResponse;
-			try {
-				response = JSON.parse(line) as BridgeResponse;
-			} catch {
-				continue;
-			}
-			const pending = pendingBridgeRequests.get(response.request_id);
-			if (!pending) continue;
-			pendingBridgeRequests.delete(response.request_id);
-			bridgeResponded = true;
-			pending.resolve(response);
+			processBridgeLine(line);
 		}
 	}
 
 	function getBridge(): ChildProcessWithoutNullStreams {
-		if (bridgeClosed) throw new Error("exec_bridge is shut down");
+		if (bridgeClosed) throw new Error("Shell execution is shut down");
 		if (bridge && !bridge.killed) return bridge;
 		const binary = binaryPath();
 		if (!binary)
 			throw new Error(
-				`exec_bridge binary is not bundled for ${process.platform}-${process.arch}`,
+				`Shell execution is unavailable on ${process.platform}-${process.arch}. Ask the user to repair the installation.`,
 			);
 		bridgeClosing = false;
 		bridgeLineBuffer = "";
@@ -150,11 +155,12 @@ export function createExecBridgeClient(
 		});
 		bridge.on("close", (code, signal) => {
 			bridgeLineBuffer += bridgeStdoutDecoder.end();
+			if (bridgeLineBuffer.trim()) processBridgeLine(bridgeLineBuffer);
 			bridgeStderr = appendBoundedText(bridgeStderr, bridgeStderrDecoder.end());
 			rejectPending(
 				new Error(
 					bridgeClosing
-						? "exec_bridge closed"
+						? "Shell execution closed"
 						: formatExecBridgeExitError(bridgeStderr, code, signal),
 				),
 			);
@@ -165,7 +171,9 @@ export function createExecBridgeClient(
 		bridge.on("error", (error) =>
 			rejectPending(
 				new Error(
-					formatNativeBinaryError("exec_bridge", error, { binaryPath: binary }),
+					formatNativeBinaryError("Shell execution", error, {
+						binaryPath: binary,
+					}),
 				),
 			),
 		);
@@ -197,14 +205,14 @@ export function createExecBridgeClient(
 			);
 		});
 		if (!response.ok)
-			throw new Error(response.error ?? "exec_bridge request failed");
+			throw new Error(response.error ?? "Shell execution request failed");
 		return response.result as T;
 	}
 
 	async function request<T = unknown>(
 		value: Record<string, unknown>,
 	): Promise<T> {
-		if (bridgeClosed) throw new Error("exec_bridge is shut down");
+		if (bridgeClosed) throw new Error("Shell execution is shut down");
 		return sendRequest<T>(value);
 	}
 

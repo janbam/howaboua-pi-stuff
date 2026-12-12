@@ -1,10 +1,11 @@
-import { relative, resolve as resolveNativePath } from "node:path";
+import { resolve as resolveNativePath } from "node:path";
 import { parsePatchActions } from "../../patch/parser.ts";
 import {
 	ExecutePatchError,
+	type ExecutePatchFailure,
 	type ExecutePatchResult,
 } from "../../patch/types.ts";
-import { getBundledApplyPatchBinaryPath } from "./binary.ts";
+import { getBundledToolBinaryPath } from "../native/binary.ts";
 import { parseSingleJsonLine, runBundledTool } from "../native/runner.ts";
 
 interface RustApplyPatchJson {
@@ -14,34 +15,59 @@ interface RustApplyPatchJson {
 	result: ExecutePatchResult;
 }
 
-function parseRustApplyPatchJson(stdout: string): RustApplyPatchJson {
-	const parsed = parseSingleJsonLine<RustApplyPatchJson>(stdout, "apply_patch");
+function parseRustApplyPatchJson(
+	stdout: string,
+	stderr: string,
+): RustApplyPatchJson {
+	const parsed = parseSingleJsonLine<RustApplyPatchJson>(
+		stdout,
+		"apply_patch",
+		stderr,
+	);
 	if (!parsed || typeof parsed !== "object" || !parsed.result) {
-		throw new Error("apply_patch returned invalid structured JSON output");
+		throw new Error("apply_patch failed due to an internal tool error");
 	}
 	return parsed;
 }
 
-function displayPatchPath(cwd: string, path: string): string {
-	if (!path.startsWith("/")) {
-		return path;
+function inferPatchFailures(
+	cwd: string,
+	patchText: string,
+	result: ExecutePatchResult,
+	errorMessage: string,
+): ExecutePatchFailure[] {
+	let actions;
+	try {
+		actions = parsePatchActions({ text: patchText });
+	} catch {
+		return [];
 	}
-	const relativePath = relative(cwd, path);
-	return relativePath &&
-		!relativePath.startsWith("..") &&
-		!relativePath.startsWith("/")
-		? relativePath
-		: path;
-}
-
-function errorMentionsAction(
-	error: string,
-	action: { path: string; movePath?: string | undefined },
-): boolean {
-	return (
-		error.includes(action.path) ||
-		(action.movePath ? error.includes(action.movePath) : false)
+	const applied = new Set([
+		...result.changedFiles,
+		...result.createdFiles,
+		...result.deletedFiles,
+		...result.movedFiles,
+	]);
+	const remaining = actions.filter((action) => {
+		const resolved = resolveNativePath(cwd, action.path);
+		const resolvedMove = action.movePath
+			? resolveNativePath(cwd, action.movePath)
+			: undefined;
+		return (
+			!applied.has(action.path) &&
+			!applied.has(resolved) &&
+			(!action.movePath || !applied.has(action.movePath)) &&
+			(!resolvedMove || !applied.has(resolvedMove))
+		);
+	});
+	const mentioned = remaining.find(
+		(action) =>
+			errorMessage.includes(action.path) ||
+			errorMessage.includes(resolveNativePath(cwd, action.path)) ||
+			(action.movePath && errorMessage.includes(action.movePath)),
 	);
+	const target = mentioned ?? remaining[0];
+	return target ? [{ action: target, message: errorMessage }] : [];
 }
 
 function collapseDuplicatedError(message: string): string {
@@ -200,10 +226,14 @@ export async function executePatchWithRust({
 	signal?: AbortSignal | undefined;
 	customRustBinariesDir?: string | undefined;
 }): Promise<ExecutePatchResult> {
-	const binary = getBundledApplyPatchBinaryPath(customRustBinariesDir);
+	const binary = getBundledToolBinaryPath(
+		"apply_patch",
+		{},
+		customRustBinariesDir,
+	);
 	if (!binary) {
 		throw new Error(
-			`apply_patch binary is not bundled for ${process.platform}-${process.arch}`,
+			`apply_patch is unavailable on ${process.platform}-${process.arch}. Ask the user to repair the installation.`,
 		);
 	}
 	assertUniqueResolvedSourcePaths(cwd, patchText);
@@ -216,7 +246,7 @@ export async function executePatchWithRust({
 		signal,
 		label: "apply_patch",
 	});
-	const parsed = parseRustApplyPatchJson(child.stdout);
+	const parsed = parseRustApplyPatchJson(child.stdout, child.stderr);
 	if (parsed.status === "success" && child.status === 0) {
 		return parsed.result;
 	}
@@ -231,23 +261,6 @@ export async function executePatchWithRust({
 	const errorMessage = collapseDuplicatedError(
 		parsed.error ?? child.stderr ?? "apply_patch failed",
 	);
-	let parsedActions = [] as ReturnType<typeof parsePatchActions>;
-	try {
-		parsedActions = parsePatchActions({ text: patchText }).map((action) => ({
-			...action,
-			path: displayPatchPath(cwd, action.path),
-			movePath: action.movePath
-				? displayPatchPath(cwd, action.movePath)
-				: action.movePath,
-		}));
-	} catch {
-		// Rust already produced the authoritative parse error.
-	}
-	const failureAction = parsedActions.find((action) =>
-		errorMentionsAction(errorMessage, action),
-	);
-	const failures = failureAction
-		? [{ action: failureAction, message: errorMessage }]
-		: [];
+	const failures = inferPatchFailures(cwd, patchText, result, errorMessage);
 	throw new ExecutePatchError(errorMessage, result, failures);
 }

@@ -1,19 +1,19 @@
 {
   "name": "@howaboua/pi-gpt-switcher",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "description": "Quick Pi commands for switching between GPT Codex models and reasoning levels.",
   "type": "module",
   "license": "MIT",
   "author": "Igor Warzocha",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/IgorWarzocha/howaboua-pi-stuff.git",
+    "url": "git+https://github.com/IgorWarzocha/howaboua-agent-stuff.git",
     "directory": "packages/pi-gpt-switcher"
   },
   "bugs": {
-    "url": "https://github.com/IgorWarzocha/howaboua-pi-stuff/issues"
+    "url": "https://github.com/IgorWarzocha/howaboua-agent-stuff/issues"
   },
-  "homepage": "https://github.com/IgorWarzocha/howaboua-pi-stuff/tree/main/packages/pi-gpt-switcher#readme",
+  "homepage": "https://github.com/IgorWarzocha/howaboua-agent-stuff/tree/main/packages/pi-gpt-switcher#readme",
   "keywords": [
     "pi-package",
     "pi-extension",
@@ -43,11 +43,11 @@
     ]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.5.0",
-    "@earendil-works/pi-tui": ">=1.0.0"
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
+    "@earendil-works/pi-tui": ">=1.10.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "typescript": "7.0.2",
     "oxfmt": "0.79.0"
   },

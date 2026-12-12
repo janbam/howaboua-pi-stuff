@@ -1,5 +1,17 @@
 # @howaboua/pi-github-watch
 
+## 0.0.12
+
+- Updated Code Mode integration for Codex Conversion 5.3.
+
+## 0.0.11
+
+- Call `github_watch({})` to see usage. The tool no longer accepts `action: "help"`.
+
+## 0.0.10
+
+- Shortened watch receipts and notifications. Help explains when automatic updates arrive.
+
 ## 0.0.9
 
 - GitHub Watch always uses compact watch help, including in standalone installs.

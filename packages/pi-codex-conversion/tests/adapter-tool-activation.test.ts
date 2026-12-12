@@ -8,15 +8,13 @@ import { DEFAULT_CODEX_CONVERSION_CONFIG } from "../src/adapter/activation/confi
 import { syncAdapter } from "../src/adapter/activation/activation.ts";
 import {
 	ALL_CODEX_ADAPTER_TOOL_NAMES,
-	resolveCodexRuntimePlan,
+	resolveAdapterRuntimePlan,
 } from "../src/adapter/activation/runtime-plan.ts";
 import type { AdapterState } from "../src/adapter/activation/state.ts";
 import {
 	readSessionAdapterEnabled,
 	writeSessionAdapterEnabled,
 } from "../src/adapter/activation/session-state.ts";
-import { CodexDeveloperMessageBridge } from "../src/adapter/developer-messages.ts";
-import { createCodexTurnState } from "../src/providers/openai-codex/turn-state.ts";
 
 test("session adapter preferences restore the exact builtin tool surface across branch switches", () => {
 	const original = ["read", "bash", "edit", "write"];
@@ -36,15 +34,11 @@ test("session adapter preferences restore the exact builtin tool surface across 
 	const state: AdapterState = {
 		adapterEnabled: true,
 		enabled: false,
-		cwd: process.cwd(),
-		promptSkills: [],
 		executionMode: "code",
-		codexTurnState: createCodexTurnState(),
-		developerMessages: new CodexDeveloperMessageBridge(),
 		config: {
 			...structuredClone(DEFAULT_CODEX_CONVERSION_CONFIG),
 			executionMode: "code",
-			scope: { allProviders: "extras", additionalProviders: [] },
+			scope: { mode: "extras", modelOverrides: {} },
 			tools: { ...DEFAULT_CODEX_CONVERSION_CONFIG.tools, applyPatchOnly: true },
 		},
 	};
@@ -64,9 +58,11 @@ test("session adapter preferences restore the exact builtin tool surface across 
 		timestamp: 1,
 	});
 
-	// Standalone patching hides only edit/write, then the session switch restores their original order.
-	assert.equal(syncAdapter(pi as never, ctx as never, state).kind, "extras");
-	assert.deepEqual(activeTools, ["read", "bash", "apply_patch"]);
+	// The active set retains builtin selections for branch replay. The loadout hook hides edit/write.
+	assert.deepEqual(syncAdapter(pi as never, ctx as never, state).toolNames, [
+		"apply_patch",
+	]);
+	assert.deepEqual(activeTools, [...original, "apply_patch"]);
 	writeSessionAdapterEnabled(pi as never, false);
 	const disabledBranch = sessionManager.getLeafId()!;
 	state.adapterEnabled = readSessionAdapterEnabled(ctx as never);
@@ -77,7 +73,9 @@ test("session adapter preferences restore the exact builtin tool surface across 
 	writeSessionAdapterEnabled(pi as never, true);
 	state.adapterEnabled = readSessionAdapterEnabled(ctx as never);
 	assert.equal(state.adapterEnabled, true);
-	assert.equal(syncAdapter(pi as never, ctx as never, state).kind, "extras");
+	assert.deepEqual(syncAdapter(pi as never, ctx as never, state).toolNames, [
+		"apply_patch",
+	]);
 
 	// Navigation must read only the active branch, not the latest preference in all session entries.
 	sessionManager.branch(disabledBranch);
@@ -88,8 +86,10 @@ test("session adapter preferences restore the exact builtin tool surface across 
 	sessionManager.branch(enabledBranch);
 	state.adapterEnabled = readSessionAdapterEnabled(ctx as never);
 	assert.equal(state.adapterEnabled, true);
-	assert.equal(syncAdapter(pi as never, ctx as never, state).kind, "extras");
-	assert.deepEqual(activeTools, ["read", "bash", "apply_patch"]);
+	assert.deepEqual(syncAdapter(pi as never, ctx as never, state).toolNames, [
+		"apply_patch",
+	]);
+	assert.deepEqual(activeTools, [...original, "apply_patch"]);
 });
 
 test("mixed provider scope gives Responses providers the adapter and other listed providers enabled extras", () => {
@@ -97,7 +97,8 @@ test("mixed provider scope gives Responses providers the adapter and other liste
 		...structuredClone(DEFAULT_CODEX_CONVERSION_CONFIG),
 		executionMode: "code" as const,
 		scope: {
-			allProviders: "codex-plus-extras" as const,
+			mode: "codex-plus-extras" as const,
+			modelOverrides: {},
 			additionalProviders: ["responses-proxy", "opencode-go"],
 		},
 		tools: { ...DEFAULT_CODEX_CONVERSION_CONFIG.tools, applyPatchOnly: true },
@@ -117,13 +118,13 @@ test("mixed provider scope gives Responses providers the adapter and other liste
 			id: "claude-sonnet",
 		},
 	]) {
-		const plan = resolveCodexRuntimePlan({ model } as never, config);
+		const plan = resolveAdapterRuntimePlan({ model } as never, config);
 		assert.deepEqual(
-			{ kind: plan.kind, prompt: plan.prompt, tools: plan.toolNames },
-			{ kind: "code", prompt: "code", tools: ["exec", "wait"] },
+			{ kind: plan.kind, tools: plan.toolNames },
+			{ kind: "code", tools: ["exec", "wait"] },
 		);
 		assert.equal(
-			resolveCodexRuntimePlan({ model } as never, {
+			resolveAdapterRuntimePlan({ model } as never, {
 				...config,
 				tools: { ...config.tools, applyPatchOnly: false },
 			}).kind,
@@ -139,20 +140,20 @@ test("mixed provider scope gives Responses providers the adapter and other liste
 			id: "claude-sonnet",
 		},
 	} as never;
-	const extras = resolveCodexRuntimePlan(ctx, config);
+	const extras = resolveAdapterRuntimePlan(ctx, config);
 	assert.deepEqual(
-		{ kind: extras.kind, prompt: extras.prompt, tools: extras.toolNames },
-		{ kind: "extras", prompt: undefined, tools: ["apply_patch"] },
+		{ kind: extras.kind, tools: extras.toolNames },
+		{ kind: "inactive", tools: ["apply_patch"] },
 	);
 	assert.equal(
-		resolveCodexRuntimePlan(ctx, {
+		resolveAdapterRuntimePlan(ctx, {
 			...config,
 			tools: { ...config.tools, applyPatchOnly: false },
-		}).kind,
-		"inactive",
+		}).toolNames.length,
+		0,
 	);
 	assert.equal(
-		resolveCodexRuntimePlan(
+		resolveAdapterRuntimePlan(
 			{
 				model: {
 					provider: "unlisted",
@@ -161,7 +162,7 @@ test("mixed provider scope gives Responses providers the adapter and other liste
 				},
 			} as never,
 			config,
-		).kind,
-		"inactive",
+		).toolNames.length,
+		0,
 	);
 });

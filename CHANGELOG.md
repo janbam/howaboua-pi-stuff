@@ -18,36 +18,52 @@ Going forward, package-level changelogs remain the source of truth for each pack
 
 ## Latest package changelogs
 
-### @howaboua/pi-agent-comms — 0.0.5
+### @howaboua/agent-comms-core — 0.0.3
 
-- Replaces standalone Notes Compaction and Agent Board. Remove the old extensions when switching. Their settings move to `pi-agent-comms.json`; saved data stays in place. Features without prior settings start off.
-- Added `/board viewer` to open the read-only browser viewer directly.
-- Added Conversation and Full rollover tails for notes-only `/compact` and idle rollover. Both keep conversation after the last completed Notes save on the selected branch. Full also keeps complete tool-call groups.
-- Idle rollover with a tail now asks for a checkpoint when no save qualifies, then releases your original prompt and attachments.
-- Settings clarify ranked history search, when pruning runs, how Notes rollovers differ from compaction, and what Board thread consolidation does.
-- Code and Notebook list History alongside Notes. Notes, History and Board use compact help in every prompt mode.
-- Notes help shows which fields list, search, read and write return.
-- Fixed Board replies using the `reply` alias failing Notebook type checks.
+- Board notifications now reach native Pi agents using the references returned by `list(of="agents")`.
+
+[Full changelog](./mcp/comms/core/CHANGELOG.md)
+
+### @howaboua/agent-comms — 0.0.3
+
+- Updated package dependencies.
+
+[Full changelog](./mcp/comms/server/CHANGELOG.md)
+
+### @howaboua/comms-viewer — 0.0.2
+
+- Initial release of the Agent Comms terminal viewer. Browse boards, create threads with `w`, reply with `a`, and enable Vim keybindings in Settings (`s`). Configuration lives under `~/.agents/howaboua-agent-comms/` by default, or `AGENT_COMMS_HOME` when set.
+
+[Full changelog](./mcp/comms/viewer/CHANGELOG.md)
+
+### @howaboua/better-skills — 0.0.2
+
+- Initial release: discover grouped skills from a chosen directory through a CLI and MCP server. Call the MCP tool without arguments to see the catalog and usage. `read` resolves Markdown files anywhere inside a skill directory (`references/` and alongside `SKILL.md`).
+
+[Full changelog](./mcp/skills/CHANGELOG.md)
+
+### @howaboua/pi-agent-comms — 0.2.0
+
+- **Breaking**: `tools.board()` now returns an object in Code Mode and notebooks, like `tools.notes()` and `tools.history()`. Remove `JSON.parse()` around Board calls.
+- Fixed notifications to Pi agents listed on the board.
 
 [Full changelog](./packages/pi-agent-comms/CHANGELOG.md)
 
-### @howaboua/pi-ask — 0.0.22
+### @howaboua/pi-ask — 0.0.25
 
-- Ask always uses compact question and handoff help, including in standalone installs.
+- Load Ask on demand in Code Mode instead of occupying startup prompt space, and match Codex Conversion 5.3 tool discovery.
 
 [Full changelog](./packages/pi-ask/CHANGELOG.md)
 
-### @howaboua/pi-better-skills-tool — 0.0.15
+### @howaboua/pi-better-skills-tool — 0.0.18
 
-- Skills lists trusted repository `.agents/skills` under Session alongside `.pi/skills`, without duplicates. Global `~/.agents/skills` are excluded.
-- Skills always uses compact discovery and reading guidance, including in standalone installs.
+- Clarified session-start skill loading guidance and updated Code Mode integration for Codex Conversion 5.3.
 
 [Full changelog](./packages/pi-better-skills-tool/CHANGELOG.md)
 
-### @howaboua/pi-browser — 0.0.15
+### @howaboua/pi-browser — 0.0.19
 
-- Browser settings clarify which listed host runs locally and where to set the Node.js executable for SSH hosts.
-- Browser always uses compact tool help, including in standalone installs.
+- Load Browser on demand in Code Mode instead of occupying startup prompt space, and match Codex Conversion 5.3 tool discovery.
 
 [Full changelog](./packages/pi-browser/CHANGELOG.md)
 
@@ -61,105 +77,93 @@ Going forward, package-level changelogs remain the source of truth for each pack
 
 [Full changelog](./packages/pi-cache-hit-predictor/CHANGELOG.md)
 
-### @howaboua/pi-chatgpt-sites — 0.0.6
+### @howaboua/pi-chatgpt-sites — 0.0.9
 
-- Added `site.open` to restore an existing Site's committed source into a new local checkout without publishing.
-- Fixed saving source with Sites access tokens or an authenticated Work proxy.
-- Fixed private deployments for accounts without a shared deployment route.
-- Updated the Sites guides for building, access, and connecting Site-hosted MCP tools.
-- Sites always uses compact guide and schema discovery, including in standalone installs.
+- Updated Code Mode integration for Codex Conversion 5.3 and removed duplicate discovery text from prompts.
 
 [Full changelog](./packages/pi-chatgpt-sites/CHANGELOG.md)
 
-### @howaboua/pi-codex-conversion — 5.1.0
+### @howaboua/pi-codex-conversion — 5.4.1
 
-- Removed Voice only mode. Existing settings follow Provider scope. Use GipPity Control for voice without the Codex adapter.
-- Removed the Extra tools only scope and standalone `apply_patch` and `view_image` switches. Existing Extra tools only settings switch to Codex and configured providers. Both tools remain available through the adapter.
-- Removed Deno Notebook. Existing settings select TS Notebook without importing Deno state. [Recover or remove old notebook files](https://github.com/IgorWarzocha/howaboua-pi-stuff/blob/main/docs/deno-to-ts-notebook.md).
-- Replaced QuickJS Code with VM Code. Existing settings select VM Code, which keeps JavaScript bindings across cells. Select Code for fresh cells. VM Code runs on Linux, macOS and Windows. On Linux with Bun it requires a systemd user session and cgroup v2.
-- Removed the Harness identifier setting. Codex requests always use `codex_cli_rs` as the originator.
-- Replaced Compact tool output and Code / Notebook details with one Tool details setting: Minimal, Compact or Preview. Expand tool rows to see their available source, output and diffs.
-- Heavy system prompt overwrite is now Off or On. On uses the former GPT mode.
-- Older global and trusted project settings are migrated once without overwriting unrelated fields. Legacy Notes continuity notices now point to Agent Comms.
-- Codex switches to HTTP for the session when it detects a WebSocket size limit before text appears. If a size rejection follows visible text, Codex reports the incomplete response without replaying it.
-- Folded shell rows distinguish errors from searches with no matches. Background completion notices collapse to one line, and expanded cells show identical shell output only once.
-- Code and Notebook group exact usage calls. `ALL_TOOLS` lists every public tool available to the cell.
-- Code and Notebook guidance recommends composing related calls in one cell and checking JavaScript syntax before sending. VM Code and TS Notebook explain how to recover from redeclaring a binding.
-- TS Notebook resolves packages and type roots more reliably.
-- Code and Notebook print plain shell output by default. Existing choices are preserved. To opt out, set `notebook.plainCommandOutput` to `false` in `pi-codex-conversion.json`.
-- Auto Reasoning recommends adjusting effort when the work phase changes or a task turns out harder or easier than expected.
-- Codex puts tool instructions before workspace context and directs agents to act on clear requests and work through recoverable blockers.
-- Updated the bundled Codex tools and voice helpers.
+- Fixed MCP discovery in VM Code, Code and TS Notebook. When Pi activates `codemode`, the model now sees how to list each server's tools in `exec`, even while the server connects.
 
 [Full changelog](./packages/pi-codex-conversion/CHANGELOG.md)
 
-### @howaboua/pi-codex-guardian — 0.0.1
+### @howaboua/pi-codex-guardian — 0.0.3
 
-- Initial release of Codex Guardian approval reviews for Pi.
-  - Select exact tools and optional argument regexes for AI review or local blocking in native Pi, Code Mode and Notebook Mode. Global and trusted project rules combine. No rules are configured by default.
-  - AI reviews use the active ChatGPT-backed Codex session. Denials and review failures block execution. Local blocking needs no model request.
-  - Use `/guardian` to inspect status, enable or disable protection, and reload rules.
-
-  Installed separately from the extension bundles. Review requests are not confirmed to be free.
+- Count Guardian review tokens in Pi's session totals, including usage reported for unusable reviews. Do not estimate reviewer costs from the chat model's rates.
 
 [Full changelog](./packages/pi-codex-guardian/CHANGELOG.md)
 
-### @howaboua/pi-codex-imagegen — 0.0.17
+### @howaboua/pi-codex-imagegen — 0.0.20
 
-- Image generation settings clarify when Codex uses the current model’s provider and when a separate Codex login or API credentials are needed.
-- Image generation always uses compact discovery and tool help, including in standalone installs.
+- Updated Code Mode integration for Codex Conversion 5.3.
 
 [Full changelog](./packages/pi-codex-imagegen/CHANGELOG.md)
 
-### @howaboua/pi-codex-web-run — 0.0.13
+### @howaboua/pi-codex-provider — 0.1.1
 
-- Web activity rows distinguish searches, opened pages and links, and in-page finds. Batched and mixed requests show how many actions were requested.
-- Web Run always uses compact search and reference guidance, without requiring Pi Codex Conversion.
+- GPT-6.3 Astra now uses Pi's built-in model settings, including image limits and supported reasoning levels.
+
+[Full changelog](./packages/pi-codex-provider/CHANGELOG.md)
+
+### @howaboua/pi-codex-web-run — 0.0.14
+
+- Shortened Web Run errors for unavailable routes, account access and access challenges.
 
 [Full changelog](./packages/pi-codex-web-run/CHANGELOG.md)
 
-### @howaboua/pi-extensions — 0.0.110
+### @howaboua/pi-codex-wire — 0.1.0
 
-- Include bundled package updates:
+- Added `@howaboua/pi-codex-wire/audio` for extensions that send audio alongside text and images in Pi tool results.
 
-  - @howaboua/pi-ask: Ask always uses compact question and handoff help, including in standalone installs.
-  - @howaboua/pi-better-skills-tool: - Skills lists trusted repository `.agents/skills` under Session alongside `.pi/skills`, without duplicates. Global `~/.agents/skills` are excluded. - Skills always uses compact discovery and reading guidance, including in standalone installs.
-  - @howaboua/pi-gippity-control: - GipPity settings explain how browser access, dropped-call recovery and voice context refresh work. - Bundled voice helpers use updated Rust dependencies.
-  - @howaboua/pi-github-watch: GitHub Watch always uses compact watch help, including in standalone installs.
-  - @howaboua/pi-shepherdr: - Shared Notes and Board recovery messages direct users to Agent Comms. - Shepherdr settings distinguish delegation guidance from starting workers and explain what adding an SSH connection does. - Agent discovery shows and accepts the local Herdr Core name. For remote machines, use the label or ID from `list`, not the hostname. - Agent help uses compact wording and separates terminal commands from Herdr window controls.
-  - @howaboua/pi-unicode-charts: Chart instructions always use the compact format. Pi Codex Conversion is no longer needed to select it.
+[Full changelog](./packages/pi-codex-wire/CHANGELOG.md)
+
+### @howaboua/pi-extensions — 0.0.118
+
+- Bundled updates:
+
+  - **@howaboua/pi-gpt-switcher**:
+
+    - `/sol` and `/astra` now report missing models instead of adding them to a custom Codex catalogue.
 
 [Full changelog](./packages/pi-extensions/CHANGELOG.md)
 
-### @howaboua/pi-gippity-control — 0.0.34
+### @howaboua/pi-github-watch — 0.0.12
 
-- GipPity settings explain how browser access, dropped-call recovery and voice context refresh work.
-- Bundled voice helpers use updated Rust dependencies.
-
-[Full changelog](./packages/pi-gippity-control/CHANGELOG.md)
-
-### @howaboua/pi-github-watch — 0.0.9
-
-- GitHub Watch always uses compact watch help, including in standalone installs.
+- Updated Code Mode integration for Codex Conversion 5.3.
 
 [Full changelog](./packages/pi-github-watch/CHANGELOG.md)
 
-### @howaboua/pi-gpt-switcher — 0.1.7
+### @howaboua/pi-google-interactions-provider-beta — 0.1.0
 
-- Requires Pi 1.5 or newer.
+- Initial public release of the Google Interactions v1beta provider for Pi on Google AI Studio (`google`) and Google AI Ultra (`google-ai-ultra`), supporting Gemini 4 Hydrogen, Neon, and Carbon.
+- Keeps prompt caching warm across mid-conversation system updates without collapsing them into the first message.
+- Adds `view_media` for inspecting local images, audio, and video directly in Gemini sessions, including inside Code Mode.
+- Replays Google Search steps verbatim, recovers from missing thought signatures and abandoned tool rounds, and honors server-advised 429 retry delays.
 
-  - Removed custom changelog suppression. Updates use Pi's native notices and `collapseChangelog`.
+- Disabled automatic server-side Google Search grounding on Google AI Studio (`google`) Interactions requests so Gemini 4 implicit prompt caching stays warm across user turns.
 
-  - `/sol` and `/astra` now select GPT-6.2 Sol and Astra, including without Codex Conversion.
-  - Context defaults are now 500K for Sol, Terra and Luna, and 256K for Astra. Existing preferences are preserved.
+[Full changelog](./packages/pi-google-interactions-provider-beta/CHANGELOG.md)
+
+### @howaboua/pi-gpt-switcher — 0.1.9
+
+- `/sol` and `/astra` now report missing models instead of adding them to a custom Codex catalogue.
 
 [Full changelog](./packages/pi-gpt-switcher/CHANGELOG.md)
 
-### @howaboua/pi-grok-realtime — 0.0.8
+### @howaboua/pi-grok-tools — 0.0.2
 
-- Grok settings explain how the access selection matches Pi’s active xAI credential, and when voice context summaries and follow-ups are used.
+- Fixed inflated usage reporting on Grok hosted tool calls and improved search result formatting.
+- Folded hosted source links by default with styled click-to-expand links and removed redundant footer status text.
 
-[Full changelog](./packages/pi-grok-realtime/CHANGELOG.md)
+[Full changelog](./packages/pi-grok-tools/CHANGELOG.md)
+
+### @howaboua/pi-live-voice — 0.1.2
+
+- Improved voice session stability and cleanup across OpenAI, Grok, and Gemini providers, and updated Gemini 4 summary support.
+
+[Full changelog](./packages/pi-live-voice/CHANGELOG.md)
 
 ### @howaboua/pi-observatory — 0.0.6
 
@@ -167,51 +171,54 @@ Going forward, package-level changelogs remain the source of truth for each pack
 
 [Full changelog](./packages/pi-observatory/CHANGELOG.md)
 
-### @howaboua/pi-pet — 0.1.10
+### @howaboua/pi-pet — 0.1.13
 
-- The pet authoring guide clarifies reference-image requirements and when generation jobs are complete.
+- Updated Code Mode integration for Codex Conversion 5.3.
 
 [Full changelog](./packages/pi-pet/CHANGELOG.md)
 
-### @howaboua/pi-sandbox — 0.1.7
+### @howaboua/pi-reactions — 0.0.3
 
-- Sandbox command waits use fewer guest processes to check whether a command has finished.
-- Sandbox help clarifies command wait timeouts and warns against secrets in templates or setup commands.
+- Added optional per-reaction keyboard shortcuts for the latest finished reply. No keys are bound by default.
+
+[Full changelog](./packages/pi-reactions/CHANGELOG.md)
+
+### @howaboua/pi-sandbox — 0.1.11
+
+- Updated Code Mode integration for Codex Conversion 5.3.
 
 [Full changelog](./packages/pi-sandbox/CHANGELOG.md)
 
-### @howaboua/pi-shepherdr — 1.0.4
+### @howaboua/pi-shepherdr — 1.1.1
 
-- Shared Notes and Board recovery messages direct users to Agent Comms.
-- Shepherdr settings distinguish delegation guidance from starting workers and explain what adding an SSH connection does.
-- Agent discovery shows and accepts the local Herdr Core name. For remote machines, use the label or ID from `list`, not the hostname.
-- Agent help uses compact wording and separates terminal commands from Herdr window controls.
+- New reviewer profiles use the fetched upstream when the local base branch is strictly behind it, so reviews skip changes that have already landed. Explicit base choices still take precedence.
 
 [Full changelog](./packages/pi-shepherdr/CHANGELOG.md)
 
-### @howaboua/pi-skill-chrome-cdp — 0.0.5
+### @howaboua/pi-skill-chrome-cdp — 0.0.6
 
-### Changes
-
-- [#342](https://github.com/IgorWarzocha/howaboua-pi-stuff/pull/342) [`35182d9`](https://github.com/IgorWarzocha/howaboua-pi-stuff/commit/35182d9a002daded7610cca64c47b25bed3267df) Thanks [@howaclawa](https://github.com/howaclawa)! - Give Chrome CDP agents bounded snapshots and screenshots with non-aliasing reusable element references, broader ARIA control support, targeted search, serialized daemon commands, released remote object handles, revalidated native clicks, identity-safe referenced-field input, Shadow DOM support, actionable timeout recovery, and reliable linked CLI execution.
+- Shortened the `chrome-cdp` trigger description, removed its title preamble, and moved the full CLI command catalog into `references/commands.md` to reduce startup load.
 
 [Full changelog](./packages/pi-skill-chrome-cdp/CHANGELOG.md)
 
-### @howaboua/pi-skill-code — 0.0.4
+### @howaboua/pi-skill-code — 0.0.5
 
-- Removed the manual Codex PR review request template from repository-delivery guidance.
+- Narrowed skill activation: `code-review` applies to reviewing changes, and `codebase-hygiene` applies to changing maintained code.
+- Updated guidance for focused review, dependency changes, read-only reference checkouts and disposable scratchpads.
 
 [Full changelog](./packages/pi-skill-code/CHANGELOG.md)
 
-### @howaboua/pi-skill-foundations — 0.0.3
+### @howaboua/pi-skill-foundations — 0.0.5
 
-- Communication guidance now uses a shorter baseline, rejects stock banter and checks apparent contradictions before conceding a mistake.
+- Updated `skill-creator` to start skills small, grow only when real use exposes missed gotchas, push deep catalogs into `references/`, and rewrite cohesively rather than treating skills like logs.
 
 [Full changelog](./packages/pi-skill-foundations/CHANGELOG.md)
 
-### @howaboua/pi-skill-harness-and-agent-engineering — 0.0.8
+### @howaboua/pi-skill-harness-and-agent-engineering — 0.0.11
 
-- Pi extension guidance now recommends native schema builders and validation.
+- Added cache-miss classification guidance in `prompt-caching` to catch mid-session misses that recover on the next turn and properly separate warranted cold starts from avoidable prefix breaks.
+- Split deep checklists in `harness-checklist` and retrospective multi-session workflows in `agent-session-diagnostics` into `references/`, and removed private tool references from `agent-session-diagnostics`.
+- Tightened `agent-tool-design` to remove repeated rules while keeping all tool-boundary checks intact.
 
 [Full changelog](./packages/pi-skill-harness-and-agent-engineering/CHANGELOG.md)
 
@@ -221,38 +228,45 @@ Going forward, package-level changelogs remain the source of truth for each pack
 
 [Full changelog](./packages/pi-skill-omarchy-help/CHANGELOG.md)
 
-### @howaboua/pi-skills — 0.0.27
+### @howaboua/pi-skills — 0.0.30
 
-- Include bundled package updates:
+- Bundled updates:
 
-  - @howaboua/pi-skill-harness-and-agent-engineering: Pi extension guidance now recommends native schema builders and validation.
+  - **@howaboua/pi-skill-chrome-cdp**:
+
+    - Shortened the `chrome-cdp` trigger description, removed its title preamble, and moved the full CLI command catalog into `references/commands.md` to reduce startup load.
+
+  - **@howaboua/pi-skill-foundations**:
+
+    - Updated `skill-creator` to start skills small, grow only when real use exposes missed gotchas, push deep catalogs into `references/`, and rewrite cohesively rather than treating skills like logs.
+
+  - **@howaboua/pi-skill-harness-and-agent-engineering**:
+
+    - Added cache-miss classification guidance in `prompt-caching` to catch mid-session misses that recover on the next turn and properly separate warranted cold starts from avoidable prefix breaks.
+    - Split deep checklists in `harness-checklist` and retrospective multi-session workflows in `agent-session-diagnostics` into `references/`, and removed private tool references from `agent-session-diagnostics`.
+    - Tightened `agent-tool-design` to remove repeated rules while keeping all tool-boundary checks intact.
 
 [Full changelog](./packages/pi-skills/CHANGELOG.md)
 
-### @howaboua/pi-stuff — 0.0.118
+### @howaboua/pi-stuff — 0.0.126
 
-- Include bundled package updates:
+- Bundled updates:
 
-  - @howaboua/pi-ask: Ask always uses compact question and handoff help, including in standalone installs.
-  - @howaboua/pi-better-skills-tool: - Skills lists trusted repository `.agents/skills` under Session alongside `.pi/skills`, without duplicates. Global `~/.agents/skills` are excluded. - Skills always uses compact discovery and reading guidance, including in standalone installs.
-  - @howaboua/pi-gippity-control: - GipPity settings explain how browser access, dropped-call recovery and voice context refresh work. - Bundled voice helpers use updated Rust dependencies.
-  - @howaboua/pi-github-watch: GitHub Watch always uses compact watch help, including in standalone installs.
-  - @howaboua/pi-shepherdr: - Shared Notes and Board recovery messages direct users to Agent Comms. - Shepherdr settings distinguish delegation guidance from starting workers and explain what adding an SSH connection does. - Agent discovery shows and accepts the local Herdr Core name. For remote machines, use the label or ID from `list`, not the hostname. - Agent help uses compact wording and separates terminal commands from Herdr window controls.
-  - @howaboua/pi-unicode-charts: Chart instructions always use the compact format. Pi Codex Conversion is no longer needed to select it.
+  - **@howaboua/pi-gpt-switcher**:
+
+    - `/sol` and `/astra` now report missing models instead of adding them to a custom Codex catalogue.
 
 [Full changelog](./packages/pi-stuff/CHANGELOG.md)
 
-### @howaboua/pi-subdir-agents — 0.0.10
+### @howaboua/pi-subdir-agents — 0.0.11
 
-- Updates use Pi's native changelog notices and `collapseChangelog` instead of custom suppression.
-- Nested AGENTS.md guidance is saved once per delivery without duplicating its text in session metadata.
+- Nested `AGENTS.md` guidance uses the developer role on supported Pi Codex Provider routes without Pi Codex Conversion installed.
 
 [Full changelog](./packages/pi-subdir-agents/CHANGELOG.md)
 
-### @howaboua/pi-suggestions — 0.0.4
+### @howaboua/pi-suggestions — 0.0.5
 
-- Disabled suggestions no longer scan conversation history. Enabled suggestions scan it once per request.
-- Suggestion requests no longer repeat the draft instruction on every turn.
+- Count next-prompt suggestion model usage in Pi's session totals, including fallback calls and unused drafts.
 
 [Full changelog](./packages/pi-suggestions/CHANGELOG.md)
 

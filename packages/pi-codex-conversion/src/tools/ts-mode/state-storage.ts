@@ -9,7 +9,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { deserialize, serialize } from "node:v8";
-import { acquireDirectoryLock } from "../code-mode/directory-lock.ts";
+import { acquireDirectoryLock } from "./directory-lock.ts";
 import {
 	compactState,
 	emptyState,
@@ -140,7 +140,7 @@ export class TsStateStorage {
 			const bytes = await readFile(path);
 			if (bytes.length > this.maxBytes)
 				throw new Error(
-					"TS state exceeds the session storage budget; reset it or increase the heap budget",
+					"Saved notebook state exceeds the storage limit; use notebook reset or ask the user to increase the memory limit",
 				);
 			const value: unknown = deserialize(bytes);
 			assertPortableState(value);

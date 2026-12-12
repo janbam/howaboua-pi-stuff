@@ -20,10 +20,12 @@ Cursor discovers the skills from `skills/`. The only command is `/tune-comms`.
 | `codebase-hygiene` | Working on maintained code. Language, testing, refactoring, and dependency references live beside the skill |
 | `repository-delivery` | Commits, GitHub issues, and pull requests, with references for issues and pull requests |
 | `communication` | The source `/tune-comms` reads. It is not an always-on skill |
+| `writing` | Drafting and editing prose, interface copy, and technical documentation |
+| `non-code-review` | Reviewing documents, plans, proposals, and designs |
 
 ## Tune the voice
 
-`/tune-comms` reads `skills/communication/` and writes a durable voice for the repository you are in.
+`/tune-comms` reads the plugin's communication and writing guidance and writes a durable voice for the repository you are in.
 
 It infers what that repository is about. A games catalogue repo would tune toward a gaming voice using these principles, not a generic assistant voice. The command uses a domain reference only when one already belongs to that subject. It does not invent a gaming file.
 
@@ -37,4 +39,4 @@ After it is listed, install h-stack from the Marketplace. A team marketplace imp
 
 `h-pi-stuff-stack` is not listed. A marketplace install does not include it. This repository loads those skills from `.cursor/skills/`.
 
-To try it before that review, copy this plugin directory into Cursor's local plugin imports and reload the window. Copy the files. Cursor rejects a symlink that points outside the plugin directory, and a marketplace install copies only the plugin tree.
+To try it before that review, copy this plugin directory to `~/.cursor/plugins/local/h-stack` and reload the window. Local plugin imports must be allowed in Cursor. Check Customize to see that h-stack loaded. Copy the files: Cursor rejects a symlink that points outside the plugin directory, and a marketplace install copies only the plugin tree. See [Cursor's local plugin instructions](https://cursor.com/docs/plugins) for details.

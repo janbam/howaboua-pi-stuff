@@ -2,56 +2,34 @@ import {
 	getMarkdownTheme,
 	type KeybindingHints,
 	type ExtensionAPI,
-	type ExtensionContext,
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
 	Box,
 	Markdown,
 	MouseRegion,
-	Text,
 	TruncatedText,
-	truncateToWidth,
 } from "@earendil-works/pi-tui";
-import type { CodexConversionConfig } from "../adapter/activation/config.ts";
-import {
-	isAdapterRuntime,
-	resolveCodexRuntimePlanForState,
-} from "../adapter/activation/runtime-plan.ts";
 import {
 	CODEX_TOOLKIT_UPDATE_TYPE,
 	readToolkitUpdate,
 } from "../adapter/code-mode/toolkit-updates.ts";
 import {
-	CODEX_NOTEBOOK_STATUS_TYPE,
-	readNotebookStatus,
-} from "../adapter/notebook-status.ts";
-import {
-	NATIVE_COMPACTION_DISPLAY_MESSAGE_TYPE,
-	NATIVE_COMPACTION_DISPLAY_TEXT,
-	type NativeCompactionDisplayEntry,
-} from "../adapter/compaction/types.ts";
-import { fetchCodexUsageStatus } from "../codex-usage/client.ts";
+	BINDING_STATUS_TYPES,
+	readBindingStatus,
+} from "../adapter/binding-status.ts";
 import { CODEX_DEVELOPER_MESSAGE_TYPE } from "../developer-messages.ts";
+import { hasProviderDeveloperMessageHost } from "@howaboua/pi-codex-wire/developer-delivery";
 import {
 	BACKGROUND_BASH_WIDGET_ID,
 	registerBackgroundBashWidgetShortcuts,
 	renderBackgroundBashWidget,
 } from "../ui/background-bash-widget.ts";
-import { renderCodexStatus } from "../ui/status.ts";
 import type { CodexExtensionRuntime } from "./runtime.ts";
 
 export interface CodexUiController {
 	invalidateBackgroundWidget(): void;
 	renderBackgroundWidget(): void;
-	invalidateUsageStatus(): void;
-	applyAdapterEnabled(ctx: ExtensionContext): void;
-	applyConfig(
-		config: CodexConversionConfig,
-		ctx: ExtensionContext,
-		previousConfig: CodexConversionConfig,
-	): void;
-	refreshUsageStatus(ctx: ExtensionContext): Promise<void>;
 }
 
 export function registerCodexUi(
@@ -60,9 +38,12 @@ export function registerCodexUi(
 ): CodexUiController {
 	// Labels must match registered bindings, not later folder config changes.
 	const backgroundShellShortcuts = { ...runtime.state.config.ui };
+	/** Apply the same widget policy to rendering, refreshes and keyboard actions. */
+	const backgroundWidgetEnabled = () =>
+		runtime.state.adapterEnabled !== false &&
+		runtime.state.config.ui.backgroundShellWidget;
 	let renderTimer: ReturnType<typeof setTimeout> | undefined;
 	let backgroundWidgetGeneration = 0;
-	let usageGeneration = 0;
 	const cancelScheduledBackgroundRender = () => {
 		backgroundWidgetGeneration += 1;
 		if (renderTimer) clearTimeout(renderTimer);
@@ -85,10 +66,7 @@ export function registerCodexUi(
 		if (generation !== backgroundWidgetGeneration) return;
 		const ctx = runtime.backgroundWidget.ctx;
 		if (!ctx) return;
-		if (
-			!runtime.state.adapterEnabled ||
-			!runtime.state.config.ui.backgroundShellWidget
-		) {
+		if (!backgroundWidgetEnabled()) {
 			clearBackgroundWidget();
 			return;
 		}
@@ -105,9 +83,7 @@ export function registerCodexUi(
 		runtime.backgroundWidget,
 		runtime.sessions,
 		backgroundShellShortcuts,
-		() =>
-			runtime.state.adapterEnabled &&
-			runtime.state.config.ui.backgroundShellWidget,
+		backgroundWidgetEnabled,
 	);
 	const renderNotice = createNoticeRenderer();
 	pi.registerMessageRenderer(
@@ -125,24 +101,25 @@ export function registerCodexUi(
 					)
 				: undefined,
 	);
-	pi.on("session_shutdown", () => invalidateUsageStatus());
-	pi.registerMessageRenderer<{ title?: unknown }>(
-		CODEX_DEVELOPER_MESSAGE_TYPE,
-		(message, { expanded, outputPad, keyHint }, theme) =>
-			typeof message.content === "string"
-				? renderNotice(
-						message,
-						typeof message.details?.title === "string"
-							? message.details.title
-							: "Context update",
-						message.content,
-						expanded,
-						theme,
-						keyHint,
-						outputPad,
-					)
-				: undefined,
-	);
+	// A provider loaded before the toolkit already supplied this renderer.
+	if (!hasProviderDeveloperMessageHost(pi))
+		pi.registerMessageRenderer<{ title?: unknown }>(
+			CODEX_DEVELOPER_MESSAGE_TYPE,
+			(message, { expanded, outputPad, keyHint }, theme) =>
+				typeof message.content === "string"
+					? renderNotice(
+							message,
+							typeof message.details?.title === "string"
+								? message.details.title
+								: "Context update",
+							message.content,
+							expanded,
+							theme,
+							keyHint,
+							outputPad,
+						)
+					: undefined,
+		);
 	// Toolkit entries already feed model context through projection. Render that
 	// same stored content without sending another message or queuing a turn.
 	pi.registerEntryRenderer(
@@ -160,71 +137,23 @@ export function registerCodexUi(
 			);
 		},
 	);
-	pi.registerEntryRenderer(
-		CODEX_NOTEBOOK_STATUS_TYPE,
-		(entry, { expanded, keyHint }, theme) => {
-			const status = readNotebookStatus(entry.data);
-			return renderNotice(
-				entry,
-				status.title,
-				status.content,
-				expanded,
-				theme,
-				keyHint,
-			);
-		},
-	);
-	const renderNativeCompaction = (
-		content: string,
-		kind: NativeCompactionDisplayEntry["kind"],
-		theme: Parameters<Parameters<ExtensionAPI["registerEntryRenderer"]>[1]>[2],
-	) => {
-		if (kind === "usage")
-			return new Text(theme.fg("dim", `  ${content}`), 0, 0);
-		const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
-		box.addChild(
-			new Text(
-				theme.fg("customMessageLabel", theme.bold("[compaction]")),
-				0,
-				0,
-			),
+	for (const customType of Object.values(BINDING_STATUS_TYPES))
+		pi.registerEntryRenderer(
+			customType,
+			(entry, { expanded, keyHint }, theme) => {
+				const status = readBindingStatus(entry.data);
+				return renderNotice(
+					entry,
+					status.title,
+					status.content,
+					expanded,
+					theme,
+					keyHint,
+				);
+			},
 		);
-		box.addChild(new Text(`\n${theme.fg("customMessageText", content)}`, 0, 0));
-		const render = box.render.bind(box);
-		box.render = (width) =>
-			render(width).map((line) => truncateToWidth(line, width, ""));
-		return box;
-	};
-	// Legacy sessions stored display-only compaction records as custom messages.
-	pi.registerMessageRenderer<{ kind?: "usage" | undefined }>(
-		NATIVE_COMPACTION_DISPLAY_MESSAGE_TYPE,
-		(message, _options, theme) => {
-			const content =
-				typeof message.content === "string"
-					? message.content
-					: NATIVE_COMPACTION_DISPLAY_TEXT;
-			return renderNativeCompaction(content, message.details?.kind, theme);
-		},
-	);
-	pi.registerEntryRenderer<NativeCompactionDisplayEntry>(
-		NATIVE_COMPACTION_DISPLAY_MESSAGE_TYPE,
-		(entry, _options, theme) => {
-			return renderNativeCompaction(
-				typeof entry.data?.content === "string"
-					? entry.data.content
-					: NATIVE_COMPACTION_DISPLAY_TEXT,
-				entry.data?.kind,
-				theme,
-			);
-		},
-	);
 	runtime.sessions.onSessionChange((reason) => {
-		if (
-			!runtime.backgroundWidget.ctx ||
-			!runtime.state.adapterEnabled ||
-			!runtime.state.config.ui.backgroundShellWidget
-		)
-			return;
+		if (!runtime.backgroundWidget.ctx || !backgroundWidgetEnabled()) return;
 		if (reason === "output") {
 			if (renderTimer) return;
 			const generation = backgroundWidgetGeneration;
@@ -237,60 +166,9 @@ export function registerCodexUi(
 		cancelScheduledBackgroundRender();
 		renderBackgroundWidget();
 	});
-	const invalidateUsageStatus = () => {
-		usageGeneration += 1;
-		runtime.state.usageStatus = undefined;
-	};
-	const refreshUsageStatus = async (ctx: ExtensionContext) => {
-		const generation = ++usageGeneration;
-		if (
-			!ctx.hasUI ||
-			!runtime.state.adapterEnabled ||
-			!runtime.state.config.ui.statusLine
-		) {
-			runtime.state.usageStatus = undefined;
-			return;
-		}
-		if (!isAdapterRuntime(resolveCodexRuntimePlanForState(ctx, runtime.state)))
-			return;
-		const usageStatus = await fetchCodexUsageStatus(ctx);
-		if (generation !== usageGeneration) return;
-		const plan = resolveCodexRuntimePlanForState(ctx, runtime.state);
-		if (
-			!ctx.hasUI ||
-			!runtime.state.adapterEnabled ||
-			!runtime.state.config.ui.statusLine ||
-			!isAdapterRuntime(plan)
-		)
-			return;
-		runtime.state.usageStatus = usageStatus;
-		renderCodexStatus(ctx, runtime.state, plan);
-	};
-
 	return {
 		invalidateBackgroundWidget,
 		renderBackgroundWidget,
-		invalidateUsageStatus,
-		refreshUsageStatus,
-		applyAdapterEnabled(ctx) {
-			if (!runtime.state.adapterEnabled) {
-				invalidateUsageStatus();
-				clearBackgroundWidget();
-				return;
-			}
-			void refreshUsageStatus(ctx);
-			renderBackgroundWidget();
-		},
-		applyConfig(config, ctx, previousConfig) {
-			if (!runtime.state.adapterEnabled || !config.ui.statusLine) {
-				invalidateUsageStatus();
-			} else if (!previousConfig.ui.statusLine) {
-				void refreshUsageStatus(ctx);
-			}
-			if (!runtime.state.adapterEnabled || !config.ui.backgroundShellWidget)
-				clearBackgroundWidget();
-			else renderBackgroundWidget();
-		},
 	};
 }
 

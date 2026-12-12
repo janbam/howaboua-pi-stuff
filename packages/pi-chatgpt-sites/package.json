@@ -1,12 +1,12 @@
 {
   "name": "@howaboua/pi-chatgpt-sites",
-  "version": "0.0.6",
+  "version": "0.0.9",
   "description": "ChatGPT Sites management for Pi, Code Mode and Notebook",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/IgorWarzocha/howaboua-pi-stuff.git",
+    "url": "git+https://github.com/IgorWarzocha/howaboua-agent-stuff.git",
     "directory": "packages/pi-chatgpt-sites"
   },
   "files": [
@@ -41,9 +41,9 @@
     "format:check": "oxfmt --check '**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,json,jsonc,json5,css}'"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.5.0",
-    "@earendil-works/pi-tui": ">=1.0.0",
-    "@howaboua/pi-codex-conversion": ">=5.1.0"
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
+    "@earendil-works/pi-tui": ">=1.10.0",
+    "@howaboua/pi-codex-conversion": ">=5.4.1"
   },
   "publishConfig": {
     "access": "public"
@@ -54,9 +54,9 @@
     }
   },
   "devDependencies": {
-    "@howaboua/pi-codex-conversion": "5.1.0"
+    "@howaboua/pi-codex-conversion": "5.4.1"
   },
   "dependencies": {
-    "@earendil-works/pi-schema": "1.6.0"
+    "@earendil-works/pi-schema": "1.10.0"
   }
 }

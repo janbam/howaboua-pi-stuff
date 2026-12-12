@@ -1,5 +1,22 @@
 # @howaboua/pi-sandbox
 
+## 0.1.11
+
+- Updated Code Mode integration for Codex Conversion 5.3.
+
+## 0.1.10
+
+- Call `sandbox({})` for action arguments, YAML configuration, and service and preview options. In Code and Notebook, use `tools.sandbox()`. These empty calls replace the explicit `help`, `help config` and `help services` inputs.
+
+## 0.1.9
+
+- Sandbox help now states that sandboxes continue after the session exits.
+
+## 0.1.8
+
+- Sandbox help shows default CPU and RAM, resource profiles and service preview options.
+- Shortened error messages for uncertain starts, incomplete templates and services that have not become ready.
+
 ## 0.1.7
 
 - Sandbox command waits use fewer guest processes to check whether a command has finished.

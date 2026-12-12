@@ -4,40 +4,45 @@ import type {
 	ExtensionAPI,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import {
+	ResponsesInputCarriers,
+	toResponsesDeveloperItem,
+} from "@howaboua/pi-codex-wire/developer-carriers";
 import { syncAdapter } from "../adapter/activation/activation.ts";
 import {
 	isAdapterRuntime,
-	isCodeModeRuntime,
-	resolveCodexRuntimePlanForState,
+	resolveAdapterRuntimePlanForState,
 } from "../adapter/activation/runtime-plan.ts";
-import { supportsCodexDeveloperMessages } from "../adapter/provider-request.ts";
-import { hasNoSkillsFlag } from "../adapter/prompt/skills.ts";
 import {
-	prepareCodexSystemPrompt,
-	resolvePromptSkills,
-} from "../prompt/build-system-prompt.ts";
+	getDeveloperMessagePreparation,
+	getProviderTurnCoordination,
+} from "../provider-capabilities.ts";
+import { prepareCodexSystemPrompt } from "../prompt/build-system-prompt.ts";
 import { readCodexAppendSystemPrompt } from "../prompt/append-system-prompt.ts";
 import { projectCodeModeMcpSections } from "../prompt/mcp-server-section.ts";
 import { orderProjectContextLast } from "../prompt/project-context-order.ts";
 import {
-	CODE_MODE_TOOL_NAMES,
-	NOTEBOOK_MODE_TOOL_NAMES,
+	EXEC_TOOL_NAMES,
+	TS_NOTEBOOK_TOOL_NAMES,
 } from "../adapter/activation/tool-set.ts";
 import { getPiCodexRuntimeShell } from "../adapter/prompt/runtime-shell.ts";
 import type { CodeModeRegistration } from "../tools/code-mode/tools.ts";
+import { mcpServerBindingLookup } from "../tools/code-mode/mcp-server-tools.ts";
 import type { CodexExtensionRuntime } from "./runtime.ts";
-import type { CodexUiController } from "./ui.ts";
 import type { CodexShellLifecycle } from "./shell-lifecycle.ts";
-import {
-	flushCodexReasoningUpdates,
-	recordCodexReasoningUpdate,
-} from "../adapter/reasoning-updates.ts";
-import type { createCodexReserveController } from "../codex-usage/reserve.ts";
 import { recordCurrentTimeReminder } from "../adapter/current-time-reminder.ts";
 import { recordCodexContextBriefings } from "../context-briefings.ts";
 import { recordCodeModeToolkit } from "../adapter/code-mode/toolkit-updates.ts";
-import { recordNotebookStatus } from "../adapter/notebook-status.ts";
-import { captureNativeCompactionContext } from "../adapter/replay/context.ts";
+import { recordBindingStatus } from "../adapter/binding-status.ts";
+import {
+	assertOpaqueCheckpointRoute,
+	findEffectiveNativeCheckpoint,
+} from "../adapter/compaction/checkpoint-guard.ts";
+import {
+	filterUnsupportedCodexDeveloperMessages,
+	getChronologicalDeveloperNotice,
+} from "../adapter/developer-history.ts";
+import { toolkitDeveloperMessagesActive } from "./developer-delivery.ts";
 import type {
 	ExtensionHandler,
 	InputEvent,
@@ -45,18 +50,16 @@ import type {
 	AgentStartEvent,
 	AgentSettledEvent,
 	ContextWithSystemEvent,
+	BeforeProviderRequestEvent,
 	InputEventResult,
 	BeforeAgentStartEventResult,
 	ContextEventResult,
 } from "@earendil-works/pi-coding-agent";
 
-/** Prepare prompts and coordinate turn completion with context maintenance. */
 export function createCodexTurnLifecycle(
 	pi: ExtensionAPI,
 	runtime: CodexExtensionRuntime,
-	ui: CodexUiController,
 	codeMode: CodeModeRegistration,
-	reserve: ReturnType<typeof createCodexReserveController>,
 	session: Pick<
 		ReturnType<typeof createCodexSessionLifecycle>,
 		"activate" | "flushToolRefresh"
@@ -64,26 +67,21 @@ export function createCodexTurnLifecycle(
 	shells: CodexShellLifecycle,
 ) {
 	const { state } = runtime;
-	const refreshNotebookStatus = (
+	// The provider retains its own bridge for reasoning and protected outputs.
+	const standaloneCarriers = new ResponsesInputCarriers<string>();
+	const standaloneDeveloperRole = (ctx: Pick<ExtensionContext, "model">) =>
+		toolkitDeveloperMessagesActive(ctx, state);
+	const refreshBindingStatus = (
 		ctx: ExtensionContext,
-		messages?: readonly AgentMessage[],
-		selectedTools = pi.getActiveTools(),
+		messages: readonly AgentMessage[],
 	): Promise<boolean> => {
-		const kind = resolveCodexRuntimePlanForState(ctx, state).kind;
-		if (
-			kind !== "ts" ||
-			!["exec", "wait", "notebook"].every((name) =>
-				selectedTools.includes(name),
-			)
-		)
+		const kind = resolveAdapterRuntimePlanForState(ctx, state).kind;
+		if (kind !== "ts" && kind !== "vm") return Promise.resolve(false);
+		const required = kind === "ts" ? TS_NOTEBOOK_TOOL_NAMES : EXEC_TOOL_NAMES;
+		const selectedTools = pi.getActiveTools();
+		if (!required.every((name) => selectedTools.includes(name)))
 			return Promise.resolve(false);
-		return recordNotebookStatus(
-			pi,
-			ctx,
-			state,
-			messages ?? runtime.projectContextMessages(ctx),
-			codeMode,
-		);
+		return recordBindingStatus(pi, ctx, state, kind, messages, codeMode);
 	};
 
 	return {
@@ -92,142 +90,140 @@ export function createCodexTurnLifecycle(
 				session.activate(ctx);
 				syncAdapter(pi, ctx, state);
 			}
-			if (event.source !== "extension")
-				runtime.voice.piInput(event.text, event.streamingBehavior);
 		},
 		beforeAgentStart: async (event, ctx) => {
 			session.activate(ctx);
-			state.codexTurnState.beginTurn();
-			if (state.adapterEnabled) await reserve.beforeTurn(ctx);
+			await getProviderTurnCoordination(pi).beforeStart?.(ctx);
 			runtime.autoReasoning.begin(ctx);
 			const plan = syncAdapter(pi, ctx, state);
-			if (plan.kind !== "ts") state.notebookStatusMessageId = undefined;
-			if (!isAdapterRuntime(plan)) {
-				state.preparedPrompt = undefined;
-				return undefined;
-			}
-			recordCodexReasoningUpdate(pi, ctx, runtime.projectContextMessages(ctx));
-			const skills = resolvePromptSkills(
-				event.systemPromptOptions?.skills,
-				hasNoSkillsFlag() ? [] : state.promptSkills,
-			);
+			if (plan.kind !== state.bindingStatus?.kind)
+				state.bindingStatus = undefined;
+			if (!isAdapterRuntime(plan)) return;
 			prepareCodexSystemPrompt(event.systemPromptOptions, {
-				skills,
 				shell: getPiCodexRuntimeShell(ctx),
-				mode: plan.prompt ?? "normal",
+				executionMode: plan.kind,
 				heavySystemPromptOverwrite:
 					state.config.prompt.heavySystemPromptOverwrite,
-				// Resolve the personal tail only inside active Codex prompt construction.
+				// Only active prompt conversion reads the private appendix.
 				codexAppendSystemPrompt: state.config.prompt.appendSystemPromptFile
 					? readCodexAppendSystemPrompt()
 					: undefined,
 			});
-			await refreshNotebookStatus(
-				ctx,
-				runtime.projectContextMessages(ctx),
-				event.systemPromptOptions.selectedTools,
-			);
 			return undefined;
 		},
 		agentStarted: async (_event, ctx) => {
 			runtime.autoReasoning.begin(ctx);
-			runtime.cancelCacheKeepalive();
-			// Final serialization sees every extension's prompt and native tool edits.
-			runtime.prepareTurn(ctx);
-			runtime.voice.agentStarted();
-			runtime.lanVoice.agentStarted();
 		},
 		agentSettled: async (_event, ctx) => {
-			runtime.finishTurn();
-			flushCodexReasoningUpdates(pi, ctx);
 			runtime.autoReasoning.settle(ctx);
-			// Settle quota only while the adapter owns the provider.
-			const quotaExhausted =
-				state.adapterEnabled && (await reserve.settled(ctx));
 			session.flushToolRefresh(ctx);
-			state.codexTurnState.reset();
-			runtime.voice.settleTurn();
-			runtime.lanVoice.agentSettled();
-			if (state.adapterEnabled) void ui.refreshUsageStatus(ctx);
-			if (!quotaExhausted) runtime.armCacheKeepalive(ctx);
+			await getProviderTurnCoordination(pi).settled?.(ctx);
 		},
 		contextWithSystem: async (event, ctx) => {
-			const plan = resolveCodexRuntimePlanForState(ctx, state);
+			const plan = resolveAdapterRuntimePlanForState(ctx, state);
 			try {
-				captureNativeCompactionContext(event.messages, ctx, state);
+				await assertOpaqueCheckpointRoute(
+					pi,
+					ctx,
+					findEffectiveNativeCheckpoint(event.messages, ctx),
+				);
 				await recordCodexContextBriefings(
 					pi,
 					ctx,
 					undefined,
 					runtime.projectContextMessages(ctx, event.messages),
 				);
-			} catch (error) {
-				ctx.abort();
-				throw error;
-			}
-			let messages = runtime.projectContextMessages(ctx, event.messages);
-			if (await refreshNotebookStatus(ctx, messages))
-				messages = runtime.projectContextMessages(ctx, event.messages);
-			if (
-				isCodeModeRuntime(resolveCodexRuntimePlanForState(ctx, state)) &&
-				recordCodeModeToolkit(
-					pi,
-					ctx,
-					messages,
-					codeMode.getTools(ctx),
-					codeMode.getPromptTools(ctx),
+				let messages = runtime.projectContextMessages(ctx, event.messages);
+				const catalog = isAdapterRuntime(plan)
+					? codeMode.getTools(ctx)
+					: undefined;
+				if (
+					catalog &&
+					recordCodeModeToolkit(
+						pi,
+						ctx,
+						messages,
+						catalog,
+						codeMode.getPromptTools(ctx),
+					)
 				)
-			)
-				messages = runtime.projectContextMessages(ctx, event.messages);
-			const developerMessages = supportsCodexDeveloperMessages(ctx, state);
-			if (
-				developerMessages &&
-				recordCurrentTimeReminder(
-					pi,
-					ctx,
-					messages,
-					state.config.prompt.currentTimeReminderMinutes,
+					messages = runtime.projectContextMessages(ctx, event.messages);
+				// Keep the stable toolkit before each new inventory without relocating sent history.
+				if (await refreshBindingStatus(ctx, messages))
+					messages = runtime.projectContextMessages(ctx, event.messages);
+				if (
+					isAdapterRuntime(plan) &&
+					recordCurrentTimeReminder(
+						pi,
+						ctx,
+						messages,
+						state.config.prompt.currentTimeReminderMinutes,
+					)
 				)
-			)
-				messages = runtime.projectContextMessages(ctx, event.messages);
-			// Runtime shell state follows the admitted conversation and other notices, never the static prefix.
-			if (shells.recordBriefing(ctx, messages))
-				messages = runtime.projectContextMessages(ctx, event.messages);
-			const required =
-				plan.kind === "ts" ? NOTEBOOK_MODE_TOOL_NAMES : CODE_MODE_TOOL_NAMES;
-			try {
+					messages = runtime.projectContextMessages(ctx, event.messages);
+				// Runtime shell state follows the admitted conversation and other notices, never the static prefix.
+				if (shells.recordBriefing(ctx, messages))
+					messages = runtime.projectContextMessages(ctx, event.messages);
+				const required =
+					plan.kind === "ts" ? TS_NOTEBOOK_TOOL_NAMES : EXEC_TOOL_NAMES;
 				messages = projectCodeModeMcpSections(
 					messages,
-					isCodeModeRuntime(plan) &&
-						required.every((name) => pi.getActiveTools().includes(name)),
+					catalog &&
+						required.every((name) => pi.getActiveTools().includes(name))
+						? mcpServerBindingLookup(catalog)
+						: undefined,
 				);
+				const head = messages[0];
+				if (head?.role === "system" && isAdapterRuntime(plan))
+					messages[0] = orderProjectContextLast(head);
+				const prepareDeveloperMessages = getDeveloperMessagePreparation(
+					pi,
+					ctx.model,
+				);
+				if (prepareDeveloperMessages)
+					return { messages: prepareDeveloperMessages(messages, ctx) };
+				messages = messages.filter(filterUnsupportedCodexDeveloperMessages);
+				if (!standaloneDeveloperRole(ctx)) return { messages };
+				const seen = new Set<string>();
+				return {
+					messages: messages.map((message) => {
+						if (message.role !== "custom") return message;
+						const notice = getChronologicalDeveloperNotice(message);
+						return notice
+							? {
+									...message,
+									content: standaloneCarriers.stage(
+										notice.id,
+										notice.content,
+										seen,
+									),
+								}
+							: message;
+					}),
+				};
 			} catch (error) {
-				// Pi reports hook errors and continues; abort rather than send unadapted discovery guidance.
+				// Pi reports context-hook errors and otherwise continues with the unprojected context.
 				ctx.abort();
 				throw error;
 			}
-			// Tool results are persisted by this boundary. Commit selector changes here,
-			// before the next provider request, rather than waiting for agent settlement.
-			flushCodexReasoningUpdates(pi, ctx);
-			messages = runtime.projectContextMessages(ctx, messages);
-			const head = messages[0];
-			if (head?.role === "system" && isAdapterRuntime(plan))
-				messages[0] = orderProjectContextLast(head);
-			return {
-				messages: state.developerMessages.prepare(
-					messages,
-					developerMessages,
-					ctx.model,
-				),
-			};
 		},
-		refreshNotebookStatus,
+		beforeProviderRequest: ({ payload }, ctx) => {
+			if (
+				!standaloneDeveloperRole(ctx) ||
+				getDeveloperMessagePreparation(pi, ctx.model)
+			)
+				return undefined;
+			try {
+				return standaloneCarriers.rewritePayload(payload, (item, content) => [
+					toResponsesDeveloperItem(item, content),
+				]);
+			} catch (error) {
+				ctx.abort();
+				throw error;
+			}
+		},
+		resetDeveloperCarriers: () => standaloneCarriers.clear(),
 	} satisfies {
-		refreshNotebookStatus: (
-			ctx: ExtensionContext,
-			messages?: readonly AgentMessage[],
-			selectedTools?: string[],
-		) => Promise<boolean>;
 		input: ExtensionHandler<InputEvent, InputEventResult>;
 		beforeAgentStart: ExtensionHandler<
 			BeforeAgentStartEvent,
@@ -239,5 +235,10 @@ export function createCodexTurnLifecycle(
 			ContextWithSystemEvent,
 			ContextEventResult
 		>;
+		beforeProviderRequest: ExtensionHandler<
+			BeforeProviderRequestEvent,
+			unknown
+		>;
+		resetDeveloperCarriers: () => void;
 	};
 }

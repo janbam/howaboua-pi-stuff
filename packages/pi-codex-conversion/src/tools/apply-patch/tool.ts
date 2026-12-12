@@ -21,6 +21,11 @@ import {
 import { formatPatchTarget } from "./rendering.ts";
 import { executePatchWithRust } from "./executor.ts";
 import {
+	addContextRecovery,
+	buildPartialFailureMessage,
+	diagnosePatchCause,
+} from "./failure-diagnostics.ts";
+import {
 	isApplyPatchToolDetails,
 	markApplyPatchFailure,
 	markApplyPatchPartialFailure,
@@ -35,7 +40,7 @@ const APPLY_PATCH_PARAMETERS = obj(
 	{
 		input: str({
 			description:
-				"*** Begin Patch / *** End Patch; Add/Update/Delete File sections. *** Move to: path immediately follows its Update File header; requires a nonempty @@ hunk (one unchanged context line for pure moves). Hunks follow file order; indentation is literal",
+				"*** Begin Patch / *** End Patch; Add (+ on every line)/Update/Delete File sections. *** Move to: path immediately follows its Update File header; requires a nonempty @@ hunk (one unchanged context line for pure moves). Hunks MUST follow file order and MUST NOT overlap, including context; merge overlapping hunks. Indentation is literal",
 		}),
 	},
 	{ open: true },
@@ -132,22 +137,6 @@ function uniqueStrings(values: Array<string | undefined>): string[] {
 	);
 }
 
-function getFailedPaths(error: ExecutePatchError): string[] {
-	return uniqueStrings(
-		error.failures.flatMap(({ action }) => [
-			action.path,
-			action.type === "update" ? action.movePath : undefined,
-		]),
-	);
-}
-
-function getAppliedPaths(
-	result: ExecutePatchResult,
-	failedFiles: string[],
-): string[] {
-	return result.changedFiles.filter((path) => !failedFiles.includes(path));
-}
-
 function touchedPatchPaths(cwd: string, patchText: string): string[] {
 	try {
 		const paths = parsePatchActions({ text: patchText }).flatMap((action) => [
@@ -178,54 +167,6 @@ async function withTouchedFileMutationQueues<T>(
 			? fn()
 			: withFileMutationQueue(paths[index]!, () => run(index + 1));
 	return run(0);
-}
-
-function buildPartialFailureMessage(
-	message: string,
-	failedFiles: string[],
-	appliedFiles: string[],
-): string {
-	const lines = [message];
-	if (failedFiles.length > 0) {
-		lines.push(
-			`Failed file${failedFiles.length === 1 ? "" : "s"}: ${failedFiles.join(", ")}`,
-		);
-		lines.push(`Recovery: MUST read ${failedFiles.join(", ")} before retrying`);
-	}
-	if (appliedFiles.length > 0) {
-		lines.push("Earlier file actions in this patch were already applied");
-		lines.push(
-			"Recovery: MUST NOT reread other files from this patch unless a specific dependency requires it",
-		);
-	}
-	return lines.join("\n");
-}
-
-function expectedContextPreview(cause: string): string | undefined {
-	if (!cause.startsWith("Failed to find expected lines")) return undefined;
-	return cause
-		.split("\n")
-		.slice(1)
-		.find((line) => line.trim().length > 0)
-		?.trim();
-}
-
-function summarizePatchCause(cause: string): string {
-	const preview = expectedContextPreview(cause);
-	if (preview === undefined) return cause;
-	return preview
-		? `expected context not found\nExpected near: ${preview}`
-		: "expected context not found";
-}
-
-function addContextRecovery(
-	message: string,
-	cause: string,
-	failedTargets: string[],
-): string {
-	if (expectedContextPreview(cause) === undefined) return message;
-	const target = failedTargets.join(", ") || "the failed file";
-	return `${message}\nRecovery: MUST read ${target} and retry only the failed edit against current contents`;
 }
 
 function describeFailedActions(
@@ -360,20 +301,17 @@ export function createApplyPatchTool(
 					const partial = error.hasPartialSuccess();
 					const failedTargets = describeFailedActions(error, ctx.cwd);
 					const failedTargetSummary = failedTargets.join(", ");
-					const prefix = partial
-						? `apply_patch partially failed after ${summarizePatchCounts(error.result)}`
-						: "apply_patch failed";
-					const cause = summarizePatchCause(error.message);
-					const rawMessage = failedTargetSummary
-						? `${prefix} while patching ${failedTargetSummary}: ${cause}`
-						: `${prefix}: ${cause}`;
+					const { cause, hasActualSnippet } = await diagnosePatchCause({
+						cwd: ctx.cwd,
+						patchText: typedParams.patchText,
+						cause: error.message,
+						failedPaths: error.failures.map(({ action }) => action.path),
+					});
 					if (partial) {
-						const failedFiles = getFailedPaths(error);
-						const appliedFiles = getAppliedPaths(error.result, failedFiles);
 						const recoveryMessage = buildPartialFailureMessage(
-							rawMessage,
-							failedFiles,
-							appliedFiles,
+							error.result,
+							failedTargetSummary,
+							cause,
 						);
 						markApplyPatchPartialFailure(toolCallId, failedTargets);
 						const details = {
@@ -388,14 +326,19 @@ export function createApplyPatchTool(
 							isError: true,
 						});
 						return {
+							isError: true,
 							content: [{ type: "text", text: recoveryMessage }],
 							details,
 						};
 					}
+					const rawMessage = failedTargetSummary
+						? `apply_patch failed while patching ${failedTargetSummary}: ${cause}`
+						: `apply_patch failed: ${cause}`;
 					const message = addContextRecovery(
 						rawMessage,
 						error.message,
 						failedTargets,
+						hasActualSnippet,
 					);
 					markApplyPatchFailure(toolCallId, "failed", failedTargets);
 					recordApplyPatchDisplayOutcome(toolCallId, {
@@ -430,13 +373,6 @@ export function createApplyPatchTool(
 		renderCall: options.renderCall ?? defaultRenderCall,
 		renderResult: options.renderResult ?? defaultRenderResult,
 	} satisfies ApplyPatchToolDefinition;
-}
-
-export function registerApplyPatchTool(
-	pi: ExtensionAPI,
-	options: ApplyPatchToolOptions = {},
-): void {
-	pi.registerTool(createApplyPatchTool(options));
 }
 
 export function registerApplyPatchResultEvent(pi: ExtensionAPI): void {

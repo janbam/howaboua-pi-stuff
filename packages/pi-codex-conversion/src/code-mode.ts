@@ -37,7 +37,7 @@ export function adaptToolForCodeMode<
 >(
 	tool: ToolDefinition<TParams, TDetails, TState>,
 	options: (
-		| { discovery: "help"; usage?: string }
+		| { discovery: "empty"; usage?: string }
 		| { discovery?: undefined; usage: string }
 	) & {
 		blocking?: boolean | ((input: unknown) => boolean);
@@ -54,48 +54,43 @@ export function adaptToolForCodeMode<
 	},
 ): ProgrammaticCodeModeToolDefinition {
 	if (options.kind === "freeform" && !options.prepareInput) {
-		throw new Error("Freeform Code Mode tools require prepareInput");
+		throw new Error("Freeform nested tools require prepareInput");
 	}
 	const nestedTool = options.toolName
 		? { ...tool, name: codeModeNameForToolIdentity(options.toolName) }
 		: tool;
 	const usage =
 		options.usage ?? `tools.${codeModeGlobalName(nestedTool.name)}()`;
-	const adapted = toNestedTool(
-		nestedTool,
-		usage,
-		{},
-		{
-			modelVisibleResult: true,
-			executeViaPi: tool.name,
-			...(options.opaqueResult
-				? {
-						opaqueResult: true,
-						allowPlainResult: true,
-						opaqueResultScope: (result) => protectedOutputScope(result.details),
-					}
-				: {}),
-			...(options.propagateTermination ? { propagateTermination: true } : {}),
-			translatePromptMetadata: options.promptMetadata !== false,
-			...(options.kind ? { kind: options.kind } : {}),
-			...(options.prepareInput ? { prepareInput: options.prepareInput } : {}),
-			...(options.toolName ? { toolName: options.toolName } : {}),
-			...(options.resultValue
-				? {
-						resultValue: options.resultValue as (
-							result: AgentToolResult<unknown>,
-						) => unknown,
-					}
-				: {}),
-			...(options.blocking === true ? { blocking: true } : {}),
-			...(typeof options.blocking === "function"
-				? { isBlocking: options.blocking }
-				: {}),
-			...(options.deferLoading
-				? { deferLoading: true, discoverWhenDeferred: true }
-				: {}),
-		},
-	);
+	const adapted = toNestedTool(nestedTool, usage, {
+		modelVisibleResult: true,
+		piName: tool.name,
+		...(options.opaqueResult
+			? {
+					opaqueResult: true,
+					allowPlainResult: true,
+					opaqueResultScope: (result) => protectedOutputScope(result.details),
+				}
+			: {}),
+		...(options.propagateTermination ? { propagateTermination: true } : {}),
+		translatePromptMetadata: options.promptMetadata !== false,
+		...(options.kind ? { kind: options.kind } : {}),
+		...(options.prepareInput ? { prepareInput: options.prepareInput } : {}),
+		...(options.toolName ? { toolName: options.toolName } : {}),
+		...(options.resultValue
+			? {
+					resultValue: options.resultValue as (
+						result: AgentToolResult<unknown>,
+					) => unknown,
+				}
+			: {}),
+		...(options.blocking === true ? { blocking: true } : {}),
+		...(typeof options.blocking === "function"
+			? { isBlocking: options.blocking }
+			: {}),
+		...(options.deferLoading
+			? { deferLoading: true, discoverWhenDeferred: true }
+			: {}),
+	});
 	return {
 		...adapted,
 		...(options.discovery ? { discovery: options.discovery } : {}),

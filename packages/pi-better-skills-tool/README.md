@@ -8,7 +8,7 @@ Progressive skill discovery for Pi, Code Mode and Notebook Mode. The `skills` to
 pi install npm:@howaboua/pi-better-skills-tool
 ```
 
-Requires Pi 1.2.0 or newer. Install `@howaboua/pi-codex-conversion` 3.0.52 or newer too for Code Mode and Notebook Mode. The extension remains a normal Pi tool when Codex conversion is absent.
+Requires the latest Pi release and Node.js 22.19 or newer. Install `@howaboua/pi-codex-conversion` 5.3.0 or newer too for Code Mode and Notebook Mode. The extension remains a normal Pi tool when Codex conversion is absent.
 
 ## Start Pi normally
 
@@ -18,9 +18,10 @@ Remove `--no-skills` from an existing wrapper or alias. An additional catalog-cl
 
 ## Use
 
-Normal Pi uses one structured `command` parameter. Code Mode and Notebook Mode use the compact string surface:
+Call `skills` with `{}` in normal Pi to see the catalog and calling syntax. Supply a structured `command` to list or read. Code Mode and Notebook Mode use a string:
 
 ```js
+await tools.skills();
 await tools.skills("list");
 await tools.skills("list code session");
 await tools.skills("read code-review");
@@ -31,9 +32,13 @@ await tools.skills(
 );
 ```
 
-Better Skills overlays Pi's loaded catalog on the global `skills/` directory and trusted project skills, including when Pi loads only some skills. Loaded skills win name collisions, and a loaded skill with `disable-model-invocation` hides that name. The tool excludes the user's `~/.agents/skills/`. Skills from a trusted project's `.agents/skills/` appear under Session alongside `.pi/skills/`. Skill reads include absolute package paths for references, scripts, and assets.
+Better Skills is built for categorized skill directories under `~/.pi/agent/skills/<category>/<skill>/SKILL.md`, letting the model list only the categories it needs instead of injecting a flat catalog into every prompt. If you do not organize skills into categories, this extension adds no advantage over Pi's built-in skill catalog injection.
 
-After the initial skill, an exact skill name adds that full skill package. Reference shorthand resolves within the most recently selected skill first, then across the visible catalog. A unique reference can come from another skill. An ambiguous global reference requires a skill-qualified name such as `communication/references/conversation` or an absolute source path. A read with only references still returns only the requested Markdown and source paths, without repeating the initial package inventory.
+Because `~/.agents/skills/` is shared with other coding agents that cannot be guaranteed to handle nested category folders, Better Skills intentionally excludes global `~/.agents/skills/`. Skills from a trusted project's `.agents/skills/` still appear under Session alongside `.pi/skills/`.
+
+Better Skills scans Pi's global `skills/` directory and trusted project skills, then overlays Pi's loaded catalog. Project skills win over same-named global skills. Loaded skills take precedence over both, and a loaded skill with `disable-model-invocation` hides its name. Skill reads include absolute package paths for references, scripts, and assets.
+
+After the initial skill, an exact skill name adds that full skill package. Reference shorthand resolves Markdown files anywhere inside the skill directory (both under `references/` and alongside `SKILL.md`), checking `references/` first on shorthand collisions, within the most recently selected skill first, then across the visible catalog. A unique reference can come from another skill. An ambiguous global reference requires a skill-qualified path such as `communication/references/conversation` or `tdd/mocking`, or an absolute source path. A read with only references still returns only the requested Markdown and source paths, without repeating the initial package inventory.
 
 Separate independent `read` or `list` commands with `;`. Each group resolves references in its own skill scope. Invalid groups fail the whole call.
 

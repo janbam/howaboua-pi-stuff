@@ -5,20 +5,18 @@ import {
 import { readEffectiveCodexConversionConfig } from "../adapter/activation/config-store.ts";
 import { readSessionAdapterEnabled } from "../adapter/activation/session-state.ts";
 import { syncAdapter } from "../adapter/activation/activation.ts";
-import { supportsCodexDeveloperMessages } from "../adapter/provider-request.ts";
+import {
+	isAdapterRuntime,
+	resolveAdapterRuntimePlanForState,
+} from "../adapter/activation/runtime-plan.ts";
 import { onCodeModeExtensionToolsRefresh } from "../code-mode-extension-tools.ts";
-import { extractPiPromptSkills } from "../prompt/build-system-prompt.ts";
-import type { CodeModeProxyProviderRegistration } from "../providers/code-mode-proxy-provider.ts";
-import type { OpenAICodexCustomProviderRegistration } from "../providers/openai-codex-custom-provider.ts";
 import { maybeWarnLocalCheckoutVersion } from "../adapter/local-version-warning.ts";
 import { clearApplyPatchRenderState } from "../tools/apply-patch/tool.ts";
 import type { CodeModeRegistration } from "../tools/code-mode/tools.ts";
 import { initializeBashParser } from "../shell/bash.ts";
-import { appendNotebookTreeEpoch } from "../tools/code-mode/session-identity.ts";
+import { appendExecutionTreeEpoch } from "../tools/code-mode/session-identity.ts";
 import type { CodexExtensionRuntime } from "./runtime.ts";
-import type { CodexToolRegistration } from "./tools.ts";
 import type { CodexUiController } from "./ui.ts";
-import { registerCodexDeveloperMessageBroker } from "../developer-messages.ts";
 import { registerCodexContextBriefingHost } from "../context-briefings.ts";
 import type {
 	ExtensionHandler,
@@ -28,28 +26,18 @@ import type {
 	SessionShutdownEvent,
 } from "@earendil-works/pi-coding-agent";
 
-/** Own session restoration, provider activation, navigation, and shutdown. */
 export function createCodexSessionLifecycle(
 	pi: ExtensionAPI,
 	runtime: CodexExtensionRuntime,
-	tools: CodexToolRegistration,
 	ui: CodexUiController,
 	codeMode: CodeModeRegistration,
-	codexProvider: OpenAICodexCustomProviderRegistration,
-	proxyProvider: CodeModeProxyProviderRegistration,
-	modelSelected: (ctx: ExtensionContext) => void,
 ) {
 	const { state, tracker, sessions } = runtime;
 	let activeContext: ExtensionContext | undefined;
 	let pendingExtensionToolRefresh = false;
+	let disposed = false;
+	const isDisposed = () => disposed;
 	const unregisterContextBriefingHost = registerCodexContextBriefingHost(pi);
-	const unregisterDeveloperMessageBroker = registerCodexDeveloperMessageBroker(
-		pi,
-		() =>
-			Boolean(
-				activeContext && supportsCodexDeveloperMessages(activeContext, state),
-			),
-	);
 	const unregisterExtensionToolRefresh = onCodeModeExtensionToolsRefresh(
 		pi,
 		() => {
@@ -76,74 +64,57 @@ export function createCodexSessionLifecycle(
 	return {
 		start: async (event, ctx) => {
 			activate(ctx);
-			state.notebookStatusMessageId = undefined;
-			ui.invalidateUsageStatus();
-			await runtime.lanVoice.stop(ctx);
-			runtime.voice.resetContextAnnouncements();
-			runtime.voice.resetSessionContext();
+			state.bindingStatus = undefined;
 			initializeBashParser();
-			runtime.resetTransport();
-			state.developerMessages.clear();
 			runtime.backgroundWidget.ctx = ctx;
-			state.cwd = ctx.cwd;
 			state.config = readEffectiveCodexConversionConfig({
 				cwd: ctx.cwd,
 				projectTrusted: ctx.isProjectTrusted(),
 				upgradeSettings: true,
+				activatingModel: ctx.model,
 			});
-			// Restore the session toggle before activating provider and tool overlays.
-			state.adapterEnabled = readSessionAdapterEnabled(ctx);
 			state.executionMode = state.config.executionMode;
-			codexProvider.applyEnabled(state.adapterEnabled);
-			proxyProvider.applyConfig(state.config, ctx.modelRegistry);
-			state.promptSkills = extractPiPromptSkills(ctx.getSystemPrompt());
-			sessions.setBaseEnv(runtime.execEnv());
+			state.adapterEnabled = readSessionAdapterEnabled(ctx);
+			sessions.setBaseEnv({ ...process.env });
 			tracker.clear();
 			clearApplyPatchRenderState();
 			ui.renderBackgroundWidget();
 			syncAdapter(pi, ctx, state);
-			// A fresh worker may adopt its family before its first prepared turn.
-			await runtime.configureDiagnostics(ctx);
-			void ui.refreshUsageStatus(ctx);
-			if (state.adapterEnabled) prepareCodeModeHost(codeMode, ctx);
+			prepareExecutionHost(codeMode, ctx, isDisposed);
 			if (event.reason === "startup") await maybeWarnLocalCheckoutVersion(ctx);
 		},
 		modelSelected: async (_event, ctx) => {
-			modelSelected(ctx);
 			activate(ctx);
-			ui.invalidateUsageStatus();
-			runtime.resetTransport(ctx.sessionManager.getSessionId());
-			state.cwd = ctx.cwd;
-			state.promptSkills = extractPiPromptSkills(ctx.getSystemPrompt());
-			proxyProvider.applyConfig(state.config, ctx.modelRegistry);
+			state.config.scope = readEffectiveCodexConversionConfig({
+				cwd: ctx.cwd,
+				projectTrusted: ctx.isProjectTrusted(),
+				activatingModel: ctx.model,
+			}).scope;
 			syncAdapter(pi, ctx, state);
-			// Keep existing window state, but leave initial creation to the first prepared turn.
-			await runtime.configureDiagnostics(ctx);
-			void ui.refreshUsageStatus(ctx);
-			if (state.adapterEnabled) prepareCodeModeHost(codeMode, ctx);
+			prepareExecutionHost(codeMode, ctx, isDisposed);
 		},
-		tree: async (event, ctx) => {
+		tree: async (_event, ctx) => {
 			activate(ctx);
-			if (event.oldLeafId !== event.newLeafId)
-				runtime.voice.resetVoiceBranch(ctx);
-			runtime.resetTransport(ctx.sessionManager.getSessionId());
 			// Internal rollover preserves the admission that requested it.
-			state.notebookStatusMessageId = undefined;
+			state.bindingStatus = undefined;
+			clearApplyPatchRenderState();
 			const stateful =
-				state.executionMode === "ts" || state.executionMode === "vm";
-			if (stateful) appendNotebookTreeEpoch(pi);
+				(state.executionMode === "ts" || state.executionMode === "vm") &&
+				(state.enabled ||
+					isAdapterRuntime(resolveAdapterRuntimePlanForState(ctx, state)));
+			if (stateful) appendExecutionTreeEpoch(pi);
 			await codeMode.shutdownHost();
-			// Reconcile every session-local adapter surface against the newly selected branch.
+			// Use the restored branch's preference before reconciling its tool selection.
 			state.adapterEnabled = readSessionAdapterEnabled(ctx);
-			codexProvider.applyEnabled(state.adapterEnabled);
-			proxyProvider.applyConfig(state.config, ctx.modelRegistry);
-			await runtime.configureDiagnostics(ctx);
-			ui.applyAdapterEnabled(ctx);
+			ui.renderBackgroundWidget();
 			// Pi restored the branch's tool loadout, not its execution-mode setting.
 			// Reapply the current mode while retaining non-adapter tool selections.
 			delete state.appliedRuntimeKind;
+			delete state.appliedRuntimeToolNames;
+			delete state.suspendedNestedToolNames;
+			delete state.readAudioDeferred;
 			syncAdapter(pi, ctx, state);
-			if (state.adapterEnabled) prepareCodeModeHost(codeMode, ctx);
+			prepareExecutionHost(codeMode, ctx, isDisposed);
 			if (stateful) {
 				ctx.ui.notify(
 					`${state.executionMode === "vm" ? "VM Code bindings" : "TS Notebook state"} reset after conversation-tree navigation`,
@@ -151,29 +122,17 @@ export function createCodexSessionLifecycle(
 				);
 			}
 		},
-		shutdown: async (_event, ctx) => {
+		shutdown: async () => {
+			disposed = true;
 			const failures: unknown[] = [];
 			pendingExtensionToolRefresh = false;
+			clearApplyPatchRenderState();
 			await runShutdownStep(failures, unregisterExtensionToolRefresh);
 			await runShutdownStep(failures, () => ui.invalidateBackgroundWidget());
-			await runShutdownStep(failures, () => runtime.lanVoice.stop(ctx));
-			await runShutdownStep(failures, () =>
-				runtime.voice.stop({ announce: true }),
-			);
-			// Voice's persisted end policy still needs the active developer broker.
 			activeContext = undefined;
-			await runShutdownStep(failures, unregisterDeveloperMessageBroker);
 			await runShutdownStep(failures, unregisterContextBriefingHost);
-			await runShutdownStep(failures, () =>
-				runtime.shutdownTransport(ctx.sessionManager.getSessionId()),
-			);
-			await runShutdownStep(failures, () => runtime.shutdownDiagnostics());
 			await runShutdownStep(failures, () => sessions.shutdown());
-			await runShutdownStep(failures, () => tools.shutdown());
-			await runShutdownStep(failures, () => proxyProvider.shutdown());
-			await runShutdownStep(failures, () => codexProvider.shutdown());
 			await runShutdownStep(failures, () => codeMode.shutdown());
-			state.developerMessages.clear();
 			if (failures.length === 1) throw failures[0];
 			if (failures.length > 1)
 				throw new AggregateError(failures, "Codex extension shutdown failed");
@@ -190,34 +149,38 @@ export function createCodexSessionLifecycle(
 	};
 }
 
-/** Recognize direct or wrapped host-download cancellation. */
+/** Recognize host setup cancellation even when the installer wraps it. */
 function isAbortError(error: unknown): boolean {
-	// The host installer wraps fetch failures; recognize cancellation through its cause chain.
-	const seen = new Set<unknown>();
-	let current = error;
-	while (current && typeof current === "object" && !seen.has(current)) {
-		seen.add(current);
-		// Match Error and DOMException alike; fetch rejects with DOMException.
-		const name = (current as { name?: unknown }).name;
-		const code = (current as { code?: unknown }).code;
+	const seen = new Set<object>();
+	while (error && typeof error === "object" && !seen.has(error)) {
+		seen.add(error);
+		const { name, code, cause } = error as {
+			name?: unknown;
+			code?: unknown;
+			cause?: unknown;
+		};
 		if (name === "AbortError" || name === "ABORT_ERR" || code === "ABORT_ERR")
 			return true;
-		current = (current as { cause?: unknown }).cause;
+		error = cause;
 	}
 	return false;
 }
 
-/** Prepare the host asynchronously, reporting setup failures but not cancellation. */
-export function prepareCodeModeHost(
+export function prepareExecutionHost(
 	codeMode: CodeModeRegistration,
 	ctx: ExtensionContext,
+	isDisposed?: () => boolean,
 ): void {
 	void codeMode.prepare(ctx)?.catch((error: unknown) => {
-		if (isAbortError(error)) return;
-		ctx.ui.notify(
-			`Code Mode host setup failed: ${error instanceof Error ? error.message : String(error)}`,
-			"error",
-		);
+		if (isAbortError(error) || isDisposed?.()) return;
+		try {
+			ctx.ui.notify(
+				`Execution host setup failed: ${error instanceof Error ? error.message : String(error)}`,
+				"error",
+			);
+		} catch {
+			// Context may already be stale during reload/shutdown.
+		}
 	});
 }
 

@@ -8,12 +8,12 @@
   "author": "Igor Warzocha",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/IgorWarzocha/howaboua-pi-stuff.git",
+    "url": "git+https://github.com/IgorWarzocha/howaboua-agent-stuff.git",
     "directory": "packages/pi-chill"
   },
-  "homepage": "https://github.com/IgorWarzocha/howaboua-pi-stuff/tree/main/packages/pi-chill#readme",
+  "homepage": "https://github.com/IgorWarzocha/howaboua-agent-stuff/tree/main/packages/pi-chill#readme",
   "bugs": {
-    "url": "https://github.com/IgorWarzocha/howaboua-pi-stuff/issues"
+    "url": "https://github.com/IgorWarzocha/howaboua-agent-stuff/issues"
   },
   "keywords": [
     "pi-package",
@@ -40,12 +40,12 @@
     "node": ">=20.6.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.5.0",
-    "@earendil-works/pi-tui": ">=1.0.4"
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
+    "@earendil-works/pi-tui": ">=1.10.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.0",
-    "@earendil-works/pi-tui": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0",
     "@types/node": "26.6.6",
     "typescript": "7.0.2",
     "oxfmt": "0.79.0"

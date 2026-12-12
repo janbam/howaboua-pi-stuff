@@ -34,6 +34,7 @@ export function renderTraceAndOutput(
 	tools: CodeModeToolDefinition[],
 	renderOutput: (
 		visibleTraceText: ReadonlySet<string>,
+		visibleTraceErrors: ReadonlySet<string>,
 	) => Component | undefined,
 	options: { expanded: boolean; isPartial: boolean },
 	theme: CodeModeRenderTheme,
@@ -43,8 +44,11 @@ export function renderTraceAndOutput(
 	traceStates: Map<string, NestedRenderState>,
 ): Component {
 	const visibleTraceText = new Set<string>();
+	const visibleTraceErrors = new Set<string>();
 	if (traces.length === 0 && droppedTraceCount === 0)
-		return renderOutput(visibleTraceText) ?? new Container();
+		return (
+			renderOutput(visibleTraceText, visibleTraceErrors) ?? new Container()
+		);
 	const byName = new Map(tools.map((tool) => [tool.name, tool]));
 	const container = new Container();
 	const match = matchEmittedImages(images);
@@ -72,10 +76,11 @@ export function renderTraceAndOutput(
 			renderStore,
 			traceStates,
 			visibleTraceText,
+			visibleTraceErrors,
 		);
 		for (const component of rendered) container.addChild(component);
 	}
-	const output = renderOutput(visibleTraceText);
+	const output = renderOutput(visibleTraceText, visibleTraceErrors);
 	if (output) {
 		container.addChild(new Spacer(1));
 		container.addChild(output);
@@ -94,6 +99,7 @@ function renderTrace(
 	renderStore: CodeModeNestedRenderStore,
 	traceStates: Map<string, NestedRenderState>,
 	visibleTraceText: Set<string>,
+	visibleTraceErrors: Set<string>,
 ): Component[] {
 	const programmatic = isProgrammaticTool(tool) ? tool : undefined;
 	const captured = renderStore.get(trace.id);
@@ -108,7 +114,7 @@ function renderTrace(
 	const renderContext: CodeModeNestedRenderContext = {
 		...(context?.keyHint ? { keyHint: context.keyHint } : {}),
 		...(context?.keyText ? { keyText: context.keyText } : {}),
-		toolCallId: trace.id,
+		toolCallId: trace.nativeCallIds?.at(-1) ?? trace.id,
 		cwd: context?.cwd ?? "",
 		state: renderState.state,
 		executionStarted: true,
@@ -138,7 +144,16 @@ function renderTrace(
 	const fullResult =
 		options.expanded && !options.isPartial && trace.status === "done";
 	let customResultRendered = false;
-	if (rendererResult && programmatic?.renderResult) {
+	if (trace.status === "error") {
+		// A custom result renderer may omit the error or show a success summary.
+		renderState.resultComponent = undefined;
+		const error =
+			trace.error ||
+			(rendererResult && traceResultText(rendererResult)) ||
+			`${trace.name} failed`;
+		components.push(new Text(theme.fg("error", error), 4, 0));
+		visibleTraceErrors.add(error);
+	} else if (rendererResult && programmatic?.renderResult) {
 		try {
 			const resultComponent = programmatic.renderResult(
 				rendererResult,
@@ -171,10 +186,7 @@ function renderTrace(
 			// An extension renderer must not break the whole transcript.
 		}
 	}
-	if (trace.status === "error" && trace.error) {
-		if (!customResultRendered)
-			components.push(new Text(theme.fg("error", trace.error), 4, 0));
-	} else if (rendererResult && !customResultRendered) {
+	if (trace.status !== "error" && rendererResult && !customResultRendered) {
 		const text = traceResultText(rendererResult);
 		// Custom renderers can omit or transform text; only the full generic
 		// renderer proves which bytes are visible.
@@ -193,7 +205,11 @@ function renderTrace(
 			),
 		);
 	}
-	if (customResultRendered && rendererResult && context?.showImages !== false) {
+	if (
+		(customResultRendered || trace.status === "error") &&
+		rendererResult &&
+		context?.showImages !== false
+	) {
 		const images = rendererResult.content.filter(
 			(item) => item.type === "image",
 		);
@@ -214,21 +230,35 @@ function recordVisibleShellOutput(
 	if (trace.name !== "exec_command" && trace.name !== "write_stdin") return;
 	const text = traceResultText(result);
 	const marker = "Exit code: 0\nOutput:\n";
-	if (!text.startsWith(marker)) return;
-	const output = text.slice(marker.length);
+	const details =
+		result.details && typeof result.details === "object"
+			? (result.details as Record<string, unknown>)
+			: undefined;
+	let output: string | undefined;
+	if (text.startsWith(marker)) {
+		output = text.slice(marker.length);
+	} else if (
+		details &&
+		typeof details["output"] === "string" &&
+		details["exit_code"] === 0 &&
+		details["session_id"] === undefined &&
+		!details["truncated"]
+	) {
+		output = details["output"];
+	} else {
+		return;
+	}
 	if (custom) {
-		const details = result.details;
 		if (
 			!details ||
-			typeof details !== "object" ||
-			!("output" in details) ||
-			details.output !== output ||
-			!("exit_code" in details) ||
-			details.exit_code !== 0 ||
+			details["output"] !== output ||
+			details["exit_code"] !== 0 ||
 			renderTerminalOutput(output) !== output
 		)
 			return;
 	}
+	if (output) visible.add(output);
+	else visible.add('{"exit_code":0}');
 	visible.add('{"exit_code":0}\nOutput:\n' + output);
 	visible.add(JSON.stringify({ output, exit_code: 0 }));
 }

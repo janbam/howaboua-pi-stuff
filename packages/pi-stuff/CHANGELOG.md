@@ -1,5 +1,167 @@
 # @howaboua/pi-stuff
 
+## 0.0.126
+
+- Bundled updates:
+
+  - **@howaboua/pi-gpt-switcher**:
+
+    - `/sol` and `/astra` now report missing models instead of adding them to a custom Codex catalogue.
+
+## 0.0.125
+
+- Bundled updates:
+
+  - **@howaboua/pi-gpt-switcher**:
+
+    - `/astra` now selects GPT-6.3 Astra and keeps your configured reasoning level and context window.
+
+  - **@howaboua/pi-shepherdr**:
+
+    - New reviewer profiles use the fetched upstream when the local base branch is strictly behind it, so reviews skip changes that have already landed. Explicit base choices still take precedence.
+
+## 0.0.124
+
+- Bundled updates:
+
+  - **@howaboua/pi-ask**:
+
+    - Load Ask on demand in Code Mode instead of occupying startup prompt space, and match Codex Conversion 5.3 tool discovery.
+
+  - **@howaboua/pi-better-skills-tool**:
+
+    - Clarified session-start skill loading guidance and updated Code Mode integration for Codex Conversion 5.3.
+
+  - **@howaboua/pi-github-watch**:
+
+    - Updated Code Mode integration for Codex Conversion 5.3.
+
+  - **@howaboua/pi-live-voice**:
+
+    - Improved voice session stability and cleanup across OpenAI, Grok, and Gemini providers, and updated Gemini 4 summary support.
+
+  - **@howaboua/pi-shepherdr**:
+
+    - **Breaking**: Dropped retired compatibility shims for very old pre-Agent-Comms sessions. Current Notes and Board sharing between agents is unaffected.
+    - Improved Herdr Core startup connections, agent admission, and monitor reliability, and preserved aborted steering deliveries.
+    - Simplified agent discovery prompts and supported switching subagent roles in place without restarting the worker.
+
+  - **@howaboua/pi-skill-chrome-cdp**:
+
+    - Shortened the `chrome-cdp` trigger description, removed its title preamble, and moved the full CLI command catalog into `references/commands.md` to reduce startup load.
+
+  - **@howaboua/pi-skill-foundations**:
+
+    - Updated `skill-creator` to start skills small, grow only when real use exposes missed gotchas, push deep catalogs into `references/`, and rewrite cohesively rather than treating skills like logs.
+
+  - **@howaboua/pi-skill-harness-and-agent-engineering**:
+
+    - Added cache-miss classification guidance in `prompt-caching` to catch mid-session misses that recover on the next turn and properly separate warranted cold starts from avoidable prefix breaks.
+    - Split deep checklists in `harness-checklist` and retrospective multi-session workflows in `agent-session-diagnostics` into `references/`, and removed private tool references from `agent-session-diagnostics`.
+    - Tightened `agent-tool-design` to remove repeated rules while keeping all tool-boundary checks intact.
+
+## 0.0.123
+
+- Bundled updates:
+
+  - **@howaboua/pi-gippity-control**: Remove retired bundled extension.
+  - **@howaboua/pi-ask**:
+
+    - Use `ask({})` to see usage. The tool no longer advertises or accepts `help: true`.
+    - Steered answers use the developer role on supported Pi Codex Provider routes without Pi Codex Conversion installed.
+
+  - **@howaboua/pi-better-skills-tool**:
+
+    - Call `skills` without arguments to see the catalog and usage. The `help` command is no longer accepted.
+    - `skills read` now resolves Markdown files anywhere inside a skill directory (alongside `SKILL.md` as well as `references/`), keeping `references/` precedence and skill-root confinement.
+
+  - **@howaboua/pi-github-watch**: Call `github_watch({})` to see usage. The tool no longer accepts `action: "help"`.
+  - **@howaboua/pi-live-voice**:
+
+    Initial release of Pi Live Voice, bringing realtime voice, dictation and LAN remote control together under `/live-voice`. It replaces `@howaboua/pi-gippity-control`, `@howaboua/pi-grok-realtime` and the voice features built into Pi Codex Conversion.
+
+    - Choose OpenAI, Grok or Gemini. Gemini supports interruption, automatic or manual turn detection, language and voice settings, reconnection and spoken farewells. It uses a Google AI Studio environment key or the key saved with `/login google`.
+    - Run `/live-voice server` for the shared browser app and session handoff. Existing custom browser apps keep the same SDK and routes. Extension authors can use `@howaboua/pi-live-voice/tools` for custom voice tools and the `remote-app` and `lan-service` exports for browser integrations.
+    - On first use, existing global voice settings seed `pi-live-voice.json` without changing the old files. Project overrides use `.pi/pi-live-voice.json`; legacy Pi Codex Conversion voice overrides remain supported subject to project trust.
+    - Choose a Pi text model for voice context and, with Codex Live and GPT Live, task rewriting. Enter `provider/modelId` to use a model outside the displayed list. Delegated work still uses Pi's active model.
+    - Pi session totals include reported voice preparation, OpenAI Realtime and token-metered OpenAI transcription usage. Audio costs are not estimated, and delegated Pi turns are not counted twice.
+
+  - **@howaboua/pi-shepherdr**: Updated the legacy source link to the renamed GitHub repository.
+  - **@howaboua/pi-shepherdr**:
+
+    - Remove the `help` action; use `agents()` or `{}` to discover actions and args.
+    - Accept `wait: false` when delegating a task without waiting for its result.
+    - Clarify missing action recovery.
+    - Show why an agent request failed instead of marking it done.
+    - Fixed remote agent actions such as `spawn` requiring a manual refresh after Herdr Core reconnects.
+    - Clarified how to reconnect from the controller Pi session's `/herdr` panel and when to use `hc machine login`.
+    - Fix remote saved-history reads that exceeded the 7 MiB response limit. Requires an updated Agent Comms.
+    - Update spawned-agent Board thread checks and task prompts to the `read` action.
+    - Fresh workers inherit Codex parent linkage and cache affinity with Pi Codex Provider installed without Pi Codex Conversion.
+    - Fixed `agents` spawning from older worker sessions without a saved `/root` identity.
+    - Fixed closed workers delaying shared `history` reads between live agents by 30–60 seconds during route discovery.
+
+  - **@howaboua/pi-suggestions**: Count next-prompt suggestion model usage in Pi's session totals, including fallback calls and unused drafts.
+  - **@howaboua/pi-skill-harness-and-agent-engineering**: Agent Tool Design, Prompt Caching, and Harness Checklist now recommend `{}` for deferred tool discovery.
+
+## 0.0.122
+
+- Bundled updates:
+
+  - **@howaboua/pi-reactions**: Added optional per-reaction keyboard shortcuts for the latest finished reply. No keys are bound by default.
+
+## 0.0.121
+
+- Bundled updates:
+
+  - **@howaboua/pi-reactions**:
+
+    Added a clickable reaction picker below finished Pi replies. The default reactions are OK, Reconsider, Push and Verify. Reactions reach the agent on the next ordinary prompt without changing the prompt text.
+
+    Define reactions in `reactions.json`. A reaction with `"startTurn": true` starts its own turn when clicked.
+
+## 0.0.120
+
+- Bundled updates:
+
+  - **@howaboua/pi-shepherdr**:
+
+    - Breaking: `send` takes `task` to delegate supervised work, or `message` to send a peer message. Use `wait: true` to wait for a task. Removed `assign`.
+    - Breaking: `watch` requires `enabled: true` or `false`. Removed `unwatch`.
+    - Breaking: `sharing` takes `operation: "attach" | "detach"` and `scope: "context" | "board" | "both"`. Removed the separate `attach` and `detach` actions.
+    - Clarified when to use `agents`, `hc` and `herdr-app`.
+
+## 0.0.119
+
+- Bundled updates:
+
+  - **@howaboua/pi-ask**: Shortened Ask replies, steering receipts and invalid-field errors. Errors still list valid fields.
+  - **@howaboua/pi-better-skills-tool**: Shortened the truncated skill output footer to the byte range and continuation command.
+  - **@howaboua/pi-gippity-control**: Shortened voice setup, unsent-task and call-ending messages.
+  - **@howaboua/pi-github-watch**: Shortened watch receipts and notifications. Help explains when automatic updates arrive.
+  - **@howaboua/pi-shepherdr**:
+
+    - Shortened delegation help, agent receipts and recovery messages.
+    - Final worker reports suggest following up on material uncertainties.
+    - Herdr command help distinguishes automatic background exit reports from calls that need `hc wait`.
+
+  - **@howaboua/pi-skill-code**:
+
+    - Narrowed skill activation: `code-review` applies to reviewing changes, and `codebase-hygiene` applies to changing maintained code.
+    - Updated guidance for focused review, dependency changes, read-only reference checkouts and disposable scratchpads.
+
+  - **@howaboua/pi-skill-foundations**:
+
+    - Added `writing` for prose and interface copy, including telegraphic style, and `non-code-review` for documents, plans and designs.
+    - Narrowed `communication` to conversation, investigation reports and teaching.
+    - Updated `agents-md` and `skill-creator` to add guidance only where it changes behaviour.
+
+  - **@howaboua/pi-skill-harness-and-agent-engineering**:
+
+    - Updated session diagnosis and prompt-cache guidance to verify the live session, trace the first cache miss, and distinguish cache hits from continuation and prewarm.
+    - Updated extension design guidance on when to add tools and how to measure startup cost without sacrificing task success.
+    - Tool design now requires signalling failures through the host's error mechanism.
+
 ## 0.0.118
 
 - Include bundled package updates:

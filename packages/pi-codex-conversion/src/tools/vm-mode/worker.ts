@@ -1,4 +1,5 @@
 import { parentPort } from "node:worker_threads";
+import { getHeapSpaceStatistics } from "node:v8";
 import { createContext, runInContext, Script, SourceTextModule } from "node:vm";
 import { contentOutputFactorySource } from "../code-mode/content-output.ts";
 import { planVmCell, type VmBindings } from "./await-cell.ts";
@@ -9,6 +10,7 @@ interface VmControl {
 	configure(tools: string, store: string): void;
 	settle(id: number, json: string, error: unknown): void;
 	pending(): number;
+	unawaited(): string;
 	fail(message: string): void;
 }
 
@@ -31,15 +33,18 @@ const control = factory((kind: unknown, payload: unknown) => {
 	}
 }) as VmControl;
 const exported = new Map<string, string>();
+const scriptLexical = new Set<string>();
 let cells = 0;
 const IDENTIFIER = /^[$_\p{ID_Start}][$_\u200C\u200D\p{ID_Continue}]*$/u;
 runInContext(
-	`Object.defineProperty(globalThis, "content", { value: (${contentOutputFactorySource})(globalThis.text, globalThis.image), configurable: false, writable: false })`,
+	`Object.defineProperty(globalThis, "content", { value: (${contentOutputFactorySource})(globalThis.text, globalThis.image, globalThis.audio), configurable: false, writable: false })`,
 	context,
 	{ filename: "vm-code-content.js" },
 );
+const initialGlobals = new Set(Object.getOwnPropertyNames(context));
 
 let active: number | undefined;
+let closing = false;
 let outputChars = 0;
 let outputItems = 0;
 let truncated = false;
@@ -52,10 +57,6 @@ const calls = new Map<number, Promise<void>>();
 
 function send(message: VmMessage): void {
 	parentPort?.postMessage(message);
-}
-function memory(): VmOutcome["memory"] {
-	const usage = process.memoryUsage();
-	return { heapUsed: usage.heapUsed, rss: usage.rss };
 }
 function record(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
@@ -82,7 +83,7 @@ function scriptError(error: unknown): string {
 }
 
 function bridge(kind: string, value: string): void {
-	if (active === undefined)
+	if (active === undefined || closing)
 		throw new Error("Start this operation in an active exec");
 	switch (kind) {
 		case "bind": {
@@ -142,29 +143,27 @@ function bridge(kind: string, value: string): void {
 		}
 		case "text":
 		case "image":
+		case "audio":
 			emit(kind, value);
 			break;
 		case "notify":
 			send({ run: active, kind: "notify", text: value });
-			break;
-		case "yield":
-			send({ run: active, kind: "yield" });
 			break;
 		default:
 			throw new Error("Unknown Code operation");
 	}
 }
 
-function emit(kind: "text" | "image", value: string): void {
+function emit(kind: "text" | "image" | "audio", value: string): void {
 	if (truncated || active === undefined) return;
-	outputChars += value.length;
+	if (kind !== "audio") outputChars += value.length;
 	outputItems++;
 	if (outputChars > 32 * 1024 * 1024 || outputItems > 10000) {
 		truncated = true;
 		send({
 			run: active,
 			kind: "output",
-			items: [{ type: "input_text", text: "[VM Code output truncated]" }],
+			items: [{ type: "input_text", text: "[Output truncated]" }],
 		});
 		return;
 	}
@@ -173,6 +172,14 @@ function emit(kind: "text" | "image", value: string): void {
 			run: active,
 			kind: "output",
 			items: [{ type: "input_text", text: value }],
+		});
+		return;
+	}
+	if (kind === "audio") {
+		send({
+			run: active,
+			kind: "output",
+			items: [{ type: "input_audio", audio_url: value }],
 		});
 		return;
 	}
@@ -196,15 +203,16 @@ function emit(kind: "text" | "image", value: string): void {
 	});
 }
 
-function finish(outcome: Omit<VmOutcome, "memory">): void {
+function finish(outcome: VmOutcome): void {
 	if (active === undefined) return;
 	const run = active;
 	if (resolvers.size) send({ run, kind: "cancel" });
 	active = undefined;
+	closing = false;
 	failure = undefined;
 	resolvers.clear();
 	calls.clear();
-	send({ run, kind: "done", outcome: { ...outcome, memory: memory() } });
+	send({ run, kind: "done", outcome });
 }
 
 function flushGuest(): void {
@@ -212,7 +220,11 @@ function flushGuest(): void {
 	runInContext("void 0", context);
 }
 
-function runScript(source: string, parseError?: unknown): unknown {
+function runScript(
+	source: string,
+	bindings: VmBindings,
+	parseError?: unknown,
+): unknown {
 	let script: Script;
 	try {
 		script = new Script(source, { filename: "vm-code-cell.js" });
@@ -220,7 +232,15 @@ function runScript(source: string, parseError?: unknown): unknown {
 		// A plain script reports the first await, hiding the actual syntax error.
 		throw parseError ?? error;
 	}
+	for (const name of bindings.lexical) scriptLexical.add(name);
 	return script.runInContext(context);
+}
+
+function bindingNames(): string[] {
+	const names = new Set(scriptLexical);
+	for (const name of Object.getOwnPropertyNames(context))
+		if (!initialGlobals.has(name) && IDENTIFIER.test(name)) names.add(name);
+	return [...names].sort();
 }
 
 function thrown(error: unknown): { name: string; message: string } {
@@ -289,20 +309,27 @@ function lexicalExport(name: string): boolean {
 	return kind === "let" || kind === "const" || kind === "class";
 }
 
-async function settleGuest(): Promise<void> {
+async function settleGuest(message: string): Promise<void> {
+	closing = true;
+	if (active !== undefined && resolvers.size) {
+		send({ run: active, kind: "cancel" });
+	}
+	resolvers.clear();
+	calls.clear();
+	control.fail(message);
 	for (let turn = 0; turn < 20; turn++) {
 		flushGuest();
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		if (control.pending() === 0) return;
-		control.fail(failure || "VM Code stopped");
+		control.fail(message);
 	}
+	flushGuest();
 }
 
 async function finishFailure(message: string): Promise<void> {
 	const text = message || "VM Code stopped";
 	failure = text;
-	control.fail(text);
-	await settleGuest();
+	await settleGuest(text);
 	finish({ error: text });
 }
 
@@ -355,6 +382,7 @@ async function run(
 ): Promise<void> {
 	if (active !== undefined) throw new Error("An exec is already running");
 	active = message.run;
+	closing = false;
 	outputChars = 0;
 	outputItems = 0;
 	truncated = false;
@@ -371,17 +399,32 @@ async function run(
 		rejectConflicts(planned.bindings);
 		if (planned.awaited) await runModule(planned.source);
 		else {
-			runScript(planned.source, planned.parseError);
+			runScript(planned.source, planned.bindings, planned.parseError);
 			await quiescent();
 		}
 		if (failure) {
 			await finishFailure(failure);
 			return;
 		}
+		const missed: unknown = JSON.parse(control.unawaited());
+		if (Array.isArray(missed) && missed.length > 0) {
+			const names = [
+				...new Set(
+					missed.filter((name): name is string => typeof name === "string"),
+				),
+			]
+				.map((name) => `tools.${name}`)
+				.join(", ");
+			if (names)
+				emit(
+					"text",
+					`[Warning: unawaited ${names} call(s) — all tools.* are async; add await to read results]`,
+				);
+		}
 		finish({});
 	} catch (error) {
 		if (isExit(error)) {
-			await settleGuest();
+			await settleGuest("VM Code exited");
 			finish({});
 			return;
 		}
@@ -409,8 +452,28 @@ function reply(message: Extract<VmCommand, { kind: "reply" }>): void {
 }
 
 parentPort?.on("message", (message: VmCommand) => {
-	if (message.kind === "sample") {
-		send({ kind: "sample", memory: memory() });
+	if (message.kind === "bindings") {
+		// Node limits old generation in this worker; Bun's supervisor measures its process.
+		const memoryUsedBytes = process.versions["bun"]
+			? undefined
+			: getHeapSpaceStatistics().reduce(
+					(total, space) =>
+						space.space_name === "old_space" ||
+						space.space_name === "large_object_space"
+							? total + space.space_used_size
+							: total,
+					0,
+				);
+		send({
+			kind: "bindings",
+			id: message.id,
+			names: bindingNames(),
+			...(memoryUsedBytes === undefined ? {} : { memoryUsedBytes }),
+		});
+		return;
+	}
+	if (message.kind === "heapSample") {
+		send({ kind: "heapSample", heapUsedBytes: process.memoryUsage().heapUsed });
 		return;
 	}
 	if (message.kind === "run")

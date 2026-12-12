@@ -1,5 +1,73 @@
 # Changelog
 
+## 5.4.1
+
+- Fixed MCP discovery in VM Code, Code and TS Notebook. When Pi activates `codemode`, the model now sees how to list each server's tools in `exec`, even while the server connects.
+
+## 5.4.0
+
+- Ask GPT-6.3 Astra to listen to local WAV, MP3, M4A, WebM or Ogg files with `read_audio` and Pi Codex Provider. Code, VM Code and TS Notebook preserve the order of audio, text and images.
+
+## 5.3.0
+
+- **Breaking**: Extension authors using `@howaboua/pi-codex-conversion/code-mode` must switch `discovery: "help"` to `discovery: "empty"`. All bundled Howaboua extensions are updated in this release.
+- Suppressed `view_image` automatically while `view_media` is active (for example on Gemini Interactions models) and restored it when switching back to other models.
+- Tightened Code Mode startup and deferred tool prompts so agents call documented tools directly instead of re-checking tool metadata, and separated empty-call tools from schema-backed deferred tools.
+- Removed redundant internal metadata and exit-0 wrappers from shell tool results to save context tokens.
+- Added shell-specific quoting and syntax guidance for zsh, POSIX shells, fish, PowerShell, and cmd.
+- Hardened VM Code, TS Notebook, shell sessions, `apply_patch` failure messages, and Pi 1.9 compatibility.
+
+- Published read-only `pi.events` channels (`pi-codex-conversion:background-shells:query:v1` and `changed:v1`) so sibling extensions can track live running background shell counts per session without depending on PCC.
+
+## 5.2.0
+
+- **Breaking**: Codex transport, OpenAI controls, usage and native Codex V2 compaction moved to `@howaboua/pi-codex-provider`. Install it before resuming a session that needs an encrypted Codex V2 checkpoint. Use `/codex-provider` for provider settings. Tools, prompts and execution modes stay in `@howaboua/pi-codex-conversion`.
+- **Breaking**: Removed built-in voice, dictation, LAN remote control, `./realtime-voice`, and `./host-settings` exports. Install `@howaboua/pi-live-voice` or update `@howaboua/pi-extensions` or `@howaboua/pi-stuff`. Use `/live-voice`. Existing `voice` keys in `pi-codex-conversion.json` are ignored.
+- Extension authors can import shared compaction, developer-message and agent-relationship protocols directly from `@howaboua/pi-codex-wire`. Existing PCC exports remain available.
+- MCP tools in Code, VM Code and TS Notebook are grouped by server instead of exposed as individual bindings. For example, `tools.mcp__github()` lists its tools, `{tool}` shows a contract and `{tool, args}` calls it. Pi's server summaries appear alongside the bindings.
+- The toolkit defaults to all providers. Saved scope settings and model rules still apply.
+- Classify inputs and generate images in Code, VM Code and TS Notebook with `tools.models`. An empty call shows both actions and their available model IDs.
+- `view_image` can describe images for text-only models using any vision model selected in Global → Tools via Pi's model registry. A selected model requires global fallback consent before projects can enable it.
+- Vision fallback usage is included in Pi's session totals, including when called from Code, VM Code or TS Notebook.
+- Current time reminders work across all providers without breaking prompt cache; developer-message helpers keep their developer role and conversation order on compatible Responses routes without Pi Codex Provider.
+- Auto reasoning (`change_reasoning`) is gated to models that support cache-preserving mid-conversation effort changes (Claude 5+ and GPT-6+ on supported providers).
+- Tool discovery uses empty calls, including `notebook({})` and `tools.notebook()` for Notebook controls. The string `help` is no longer converted, and Notebook no longer accepts `action: "help"`.
+- Command-backed custom tools can opt into empty-call discovery with `discovery = "empty"`.
+- Clearer tool descriptions and errors guide agents through discovery, recovery and persistent `exec` bindings. Guidance also encourages resourceful follow-through.
+- Stop your own persistent shell processes with `write_stdin({ session_id, terminate: true })`, with or without a TTY. Shell exits are still reported automatically.
+- Unavailable-cell errors identify when a shell process ID may have been passed to `wait`.
+- Nested tool errors retain their failure status and cause.
+- Updated settings links to the renamed GitHub repository.
+
+## 5.1.3
+
+- Removed Structured mode. VM Code is now the default, and saved Structured settings (`normal`) migrate to VM Code.
+- Added per-model Default, On and Off controls under `/codex` → General. Off restores Pi's tools and provider behaviour; Selected models scope uses a provider-and-model whitelist. Previously opted-in Responses providers seed compatible models on first activation in Automatic or All; existing model rules take precedence.
+- Fixed nested Code and Notebook tool calls to respect Pi's tool selection, allowlists and guards. Existing sessions retain their selections; older sessions without recorded nested selections regain the default tools. An in-flight Pi tool call can delay an outer yield until it settles.
+- Background shell completions now reach active agents after the current tool batch and wake idle sessions.
+- Partial `apply_patch` failures now report changed paths and unfinished edits. Patch guidance recommends completing related patches before formatting changes their context.
+- VM Code now identifies a missing closing brace in a one-off block and confirms that the cell did not run. Code and Notebook guidance encourages computation and tool orchestration with block-scoped temporary bindings.
+- Fixed cache diagnostics logging in headless sessions without a UI theme.
+- Codex streams now request smaller responses without the echoed tool catalogue, per-item usage attribution or redundant delta fields.
+
+## 5.1.2
+
+- Hotfix: Shell guidance now directs agents to resume on the completion report instead of polling with empty `write_stdin` calls.
+- Hotfix: Persistent execution guidance now directs agents to scope one-off work to blocks and use distinct names for retained bindings. Redeclaration errors now suggest using a block or a different name.
+
+## 5.1.1
+
+- Requires Pi 1.6.1 or newer.
+- Removed `yield_control()` from VM Code and TS Notebook. Use the `exec` yield timeout and `wait`. Code still supports the helper.
+- VM Code lists retained bindings when a context window changes. At inventory refresh, an idle VM resets at 90% of its memory budget. Automatic and manual `exec` resets clear bindings but preserve all `store()` values.
+- Fixed disabled Pi file and shell tools reappearing after reloads or model switches.
+- Fixed two TS Notebook startup failures on Windows: npm failing to launch and the compiler hanging on its first request. The npm fix also covers exact-version `npm:` imports.
+- Fixed GPT-6.2 losing replayed reasoning after a WebSocket reconnect. Pi's optional reasoning-drop notices also cover Codex Conversion.
+- Fixed native compaction replay in Code, VM Code and TS Notebook without Responses Lite. Codex compaction is included in Pi's session totals and optional cost notice.
+- Code Mode reports failed tool calls even when the cell handles them. Shell results distinguish automatic completion notices from cases that need `write_stdin`.
+- Heavy system prompt overwrite off keeps Pi's prompt with plain-language Codex guidance. On replaces it with shorter Codex instructions.
+- Updated agent guidance for reusable bindings, omitting decorative backticks in arguments, ordered patch hunks and testing promising findings.
+
 ## 5.1.0
 
 - Removed Voice only mode. Existing settings follow Provider scope. Use GipPity Control for voice without the Codex adapter.

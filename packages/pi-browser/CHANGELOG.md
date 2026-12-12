@@ -1,5 +1,23 @@
 # @howaboua/pi-browser
 
+## 0.0.19
+
+- Load Browser on demand in Code Mode instead of occupying startup prompt space, and match Codex Conversion 5.3 tool discovery.
+
+## 0.0.18
+
+- Use an empty browser call to discover actions. Explicit help requests are no longer accepted.
+
+  Updated `@howaboua/pi-browser/voice-start` for `@howaboua/pi-live-voice`'s unified LAN page (`#voice`). The optional provider argument accepts OpenAI, Grok and Gemini.
+
+## 0.0.17
+
+- On Linux, `start` uses the graphical desktop's configured default browser instead of falling back to Chromium. `CDP_BROWSER` still overrides browser selection.
+
+## 0.0.16
+
+- Shortened browser timeout and tab-creation errors. They say what may have happened and what to check before retrying.
+
 ## 0.0.15
 
 - Browser settings clarify which listed host runs locally and where to set the Node.js executable for SSH hosts.

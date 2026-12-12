@@ -4,7 +4,6 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	readdirSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
@@ -13,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { listWorkspaceDirs } from "./workspace-dirs.mjs";
 
 const args = process.argv.slice(2);
 if (args.length !== 1) {
@@ -93,13 +93,7 @@ if (
 // Every workspace must resolve its declared Pi peers to the same checkout, not a mixed SDK graph.
 const roots = [
 	repoRoot,
-	...readdirSync(join(repoRoot, "packages"), { withFileTypes: true })
-		.filter(
-			(entry) =>
-				entry.isDirectory() &&
-				existsSync(join(repoRoot, "packages", entry.name, "package.json")),
-		)
-		.map((entry) => join(repoRoot, "packages", entry.name)),
+	...listWorkspaceDirs(repoRoot).map((dir) => join(repoRoot, dir)),
 ];
 const plans = roots.flatMap((root) => {
 	const manifest = readJson(join(root, "package.json"));

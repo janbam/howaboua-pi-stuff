@@ -1,211 +1,85 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerCodeModeProxyProvider } from "../providers/code-mode-proxy-provider.ts";
-import { registerOpenAICodexCustomProvider } from "../providers/openai-codex-custom-provider.ts";
 import { registerApplyPatchDisplayBroker } from "../tools/apply-patch/display-broker.ts";
 import { registerCodexCommand } from "../ui/settings/command.ts";
 import { registerCodexCodeMode } from "../adapter/code-mode.ts";
+import {
+	registerToolkitContextHost,
+	registerToolkitToolLayout,
+} from "../provider-capabilities.ts";
 import { registerCodexEvents } from "./events.ts";
-import { prepareCodeModeHost } from "./session-lifecycle.ts";
+import { prepareExecutionHost } from "./session-lifecycle.ts";
 import { createCodexExtensionRuntime } from "./runtime.ts";
 import { registerCodexTools } from "./tools.ts";
 import { registerCodexUi } from "./ui.ts";
-import { registerCodexVoiceRenderer } from "../voice/ui.ts";
-import { registerVoiceHandoff } from "../voice/handoff.ts";
-import {
-	hasCodexTransportConfigChanged,
-	isAdapterRuntime,
-	resolveCodexRuntimePlanForState,
-} from "../adapter/activation/runtime-plan.ts";
-import { hasCodexCacheKeepalivePlanChanged } from "../adapter/activation/cache-keepalive.ts";
-import { recordCodexSpend } from "../codex-usage/ledger-store.ts";
-import { registerGptPromptModeBroker } from "../prompt-mode.ts";
-import { registerCodexAgentRelationships } from "../agent-relationship.ts";
-import { registerProtectedOutputHost } from "../tools/code-mode/protected-output.ts";
+import { registerProtectedAuthClient } from "../tools/code-mode/protected-output.ts";
+import { registerToolkitDeveloperMessageBroker } from "./developer-delivery.ts";
 import { registerNotesMigrationGuard } from "./notes-migration.ts";
 
 export async function registerCodexConversion(pi: ExtensionAPI): Promise<void> {
 	registerNotesMigrationGuard(pi);
-	registerCodexVoiceRenderer(pi);
 	registerApplyPatchDisplayBroker(pi);
-	registerCodexAgentRelationships(pi);
-	const runtime = createCodexExtensionRuntime(pi, recordCodexSpend);
-	const promptMode = registerGptPromptModeBroker(
-		pi,
-		(ctx) =>
-			runtime.state.config.prompt.heavySystemPromptOverwrite &&
-			isAdapterRuntime(resolveCodexRuntimePlanForState(ctx, runtime.state)),
-	);
-	// Refresh legacy opt-in metadata before Code captures tools or PCC builds its prompt.
-	pi.on("before_agent_start", (event, ctx) =>
-		promptMode.prepare(ctx, event.systemPromptOptions),
-	);
-	pi.on("session_shutdown", () => promptMode.dispose());
-	const codeMode = await registerCodexCodeMode(pi, runtime, (ctx) =>
-		promptMode.prepare(ctx),
-	).catch((error) => {
-		promptMode.dispose();
-		throw error;
+	const runtime = createCodexExtensionRuntime(pi);
+	const codeMode = await registerCodexCodeMode(pi, runtime);
+	let disposed = false;
+	let hostSwitchGeneration = 0;
+	pi.on("session_shutdown", () => {
+		disposed = true;
+		hostSwitchGeneration += 1;
 	});
-	let cleanupCodexProvider:
-		| ReturnType<typeof registerOpenAICodexCustomProvider>
-		| undefined;
-	let cleanupProxyProvider:
-		| ReturnType<typeof registerCodeModeProxyProvider>
-		| undefined;
 	try {
-		const codexProvider = registerOpenAICodexCustomProvider(pi, {
-			getConfig: () => ({
-				executionMode: runtime.state.executionMode,
-				openai: runtime.state.config.openai,
-				compaction: runtime.state.config.compaction,
-			}),
-			useResponsesLite: (model) =>
-				resolveCodexRuntimePlanForState({ model }, runtime.state).transport ===
-				"responses-lite",
-			turnState: runtime.state.codexTurnState,
-			getDiagnostics: (sessionId) => runtime.diagnosticsSink(sessionId),
-			beforeRequestSend: runtime.beforeRequestSend,
-			recordUsage: recordCodexSpend,
-		});
-		cleanupCodexProvider = codexProvider;
-		const proxyProvider = registerCodeModeProxyProvider(
-			pi,
-			() => runtime.state.config,
-			() => runtime.state.executionMode,
-			() => runtime.state.availableToolNames,
-			runtime.beforeRequestSend,
-			() => runtime.state.adapterEnabled,
-		);
-		cleanupProxyProvider = proxyProvider;
 		const tools = registerCodexTools(pi, runtime);
 		const ui = registerCodexUi(pi, runtime);
-		/** Starts or stops the mode host when session or persisted settings change adapter availability. */
-		const reconcileCodeModeHost = (
-			ctx: Parameters<typeof prepareCodeModeHost>[1],
-			fullAdapterEnabled: boolean,
-			fullAdapterWasEnabled: boolean,
-			executionModeChanged: boolean,
-		) => {
-			if (!fullAdapterEnabled && fullAdapterWasEnabled) {
-				void codeMode.shutdownHost().catch((error: unknown) => {
-					ctx.ui.notify(
-						`Could not stop Code Mode host: ${error instanceof Error ? error.message : String(error)}`,
-						"warning",
-					);
-				});
-			} else if (
-				fullAdapterEnabled &&
-				(!fullAdapterWasEnabled || executionModeChanged)
-			) {
-				void codeMode
-					.shutdownHost()
-					.then(() => prepareCodeModeHost(codeMode, ctx))
-					.catch((error: unknown) => {
-						ctx.ui.notify(
-							`Could not switch execution mode: ${error instanceof Error ? error.message : String(error)}`,
-							"warning",
-						);
-					});
-			}
-		};
 		registerCodexCommand(
 			pi,
 			runtime.state,
-			runtime.voice,
-			runtime.lanVoice,
-			(config, ctx, previousConfig) => {
+			(config, ctx, previousConfig, adapterEnabledChanged) => {
 				const executionModeChanged =
 					config.executionMode !== previousConfig.executionMode;
 				if (
 					executionModeChanged ||
+					adapterEnabledChanged ||
 					config.notebook.maxHeapMiB !== previousConfig.notebook.maxHeapMiB ||
-					config.notebook.profile !== previousConfig.notebook.profile
+					(runtime.state.bindingStatus?.kind === "ts" &&
+						config.notebook.profile !== previousConfig.notebook.profile)
 				)
-					runtime.state.notebookStatusMessageId = undefined;
+					runtime.state.bindingStatus = undefined;
 				tools.applyConfig(config);
-				runtime.state.availableToolNames = pi
-					.getAllTools()
-					.map((tool) => tool.name);
-				promptMode.prepare(ctx);
-				proxyProvider.applyConfig(config, ctx.modelRegistry);
-				ui.applyConfig(config, ctx, previousConfig);
-				if (
-					config.openai.cacheDiagnostics !==
-					previousConfig.openai.cacheDiagnostics
-				) {
-					void runtime.configureDiagnostics(
-						ctx,
-						previousConfig.openai.cacheDiagnostics !== "status-and-log" &&
-							config.openai.cacheDiagnostics === "status-and-log",
-					);
+				ui.renderBackgroundWidget();
+				if (executionModeChanged || adapterEnabledChanged) {
+					const generation = ++hostSwitchGeneration;
+					void codeMode
+						.shutdownHost()
+						.then(() => {
+							if (
+								disposed ||
+								generation !== hostSwitchGeneration ||
+								runtime.state.adapterEnabled === false
+							)
+								return;
+							prepareExecutionHost(codeMode, ctx, () => disposed);
+						})
+						.catch((error: unknown) => {
+							if (disposed) return;
+							try {
+								ctx.ui.notify(
+									`Could not switch execution mode: ${error instanceof Error ? error.message : String(error)}`,
+									"warning",
+								);
+							} catch {
+								// Context may already be stale during reload/shutdown.
+							}
+						});
 				}
-				if (
-					hasCodexCacheKeepalivePlanChanged(
-						ctx.model?.id,
-						previousConfig.openai,
-						config.openai,
-					)
-				) {
-					runtime.cancelCacheKeepalive();
-				}
-				// FORK_MOD: appendix changes invalidate continuation just like upstream prompt changes.
-				if (
-					hasCodexTransportConfigChanged(previousConfig, config) ||
-					config.prompt.appendSystemPromptFile !==
-						previousConfig.prompt.appendSystemPromptFile
-				) {
-					runtime.resetTransport(ctx.sessionManager.getSessionId());
-				}
-				reconcileCodeModeHost(
-					ctx,
-					runtime.state.adapterEnabled,
-					runtime.state.adapterEnabled,
-					executionModeChanged,
-				);
-			},
-			(enabled, ctx, previousEnabled) => {
-				runtime.cancelCacheKeepalive();
-				runtime.resetTransport(ctx.sessionManager.getSessionId());
-				codexProvider.applyEnabled(enabled);
-				proxyProvider.applyConfig(runtime.state.config, ctx.modelRegistry);
-				void runtime.configureDiagnostics(ctx);
-				ui.applyAdapterEnabled(ctx);
-				reconcileCodeModeHost(ctx, enabled, previousEnabled, false);
 			},
 		);
-		registerCodexEvents(
-			pi,
-			runtime,
-			tools,
-			ui,
-			codeMode,
-			codexProvider,
-			proxyProvider,
-		);
-		registerVoiceHandoff({
-			pi,
-			voice: runtime.voice,
-			lanVoice: runtime.lanVoice,
-			getConfig: () => runtime.state.config,
-			priority: () => (runtime.state.enabled ? 20 : 5),
-		});
-		const stopProtectedOutput = registerProtectedOutputHost(pi, (ctx) => {
-			const plan = resolveCodexRuntimePlanForState(ctx, runtime.state);
-			return plan.codexTransport && isAdapterRuntime(plan);
-		});
-		pi.on("session_shutdown", stopProtectedOutput);
+		registerCodexEvents(pi, runtime, ui, codeMode);
+		registerProtectedAuthClient(pi);
+		registerToolkitDeveloperMessageBroker(pi, runtime.state);
+		pi.on("session_shutdown", registerToolkitContextHost(pi));
+		pi.on("session_shutdown", registerToolkitToolLayout(pi, runtime.state));
 	} catch (registrationError) {
-		promptMode.dispose();
 		try {
-			try {
-				try {
-					cleanupProxyProvider?.shutdown();
-				} finally {
-					cleanupCodexProvider?.shutdown();
-				}
-			} finally {
-				await codeMode.shutdown();
-			}
+			await codeMode.shutdown();
 		} catch (shutdownError) {
 			throw new AggregateError(
 				[registrationError, shutdownError],

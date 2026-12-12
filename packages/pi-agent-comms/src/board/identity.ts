@@ -9,12 +9,13 @@ import {
 	lit,
 	nul,
 	obj,
+	oneOf,
 	opt,
 	type Static,
 	str,
 	union,
 } from "@earendil-works/pi-schema";
-import { readBoardConfig } from "./config.js";
+import { type BoardMode, readBoardConfig } from "./config.js";
 
 const nativeId = str({ pattern: "^[a-zA-Z0-9_.-]+$" });
 export const BindingSchema = obj(
@@ -26,7 +27,6 @@ export const BindingSchema = obj(
 		agentName: str({
 			pattern: "^/[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_-]+)*$",
 		}),
-		legacyAgentName: opt(str({ pattern: "^/root(?:/[a-zA-Z0-9_-]+)*$" })),
 		parentSessionId: opt(nativeId),
 		ownerFolder: str({ minLength: 1 }),
 		databasePath: str({ minLength: 1 }),
@@ -58,32 +58,36 @@ const SettingSchema = obj(
 	{
 		sessionId: nativeId,
 		enabled: union([bool(), nul()]),
+		mode: opt(oneOf(["off", "on", "server"] as const)),
 	},
 	{ open: true },
 );
 const settingSchemaValidator = compile(SettingSchema);
 
-function sessionBoardSetting(ctx: ExtensionContext): boolean | undefined {
-	let enabled: boolean | undefined;
+function sessionBoardSetting(ctx: ExtensionContext): BoardMode | undefined {
+	let mode: BoardMode | undefined;
 	for (const entry of ctx.sessionManager.getEntries()) {
 		if (entry.type !== "custom" || entry.customType !== SETTING) continue;
 		if (!settingSchemaValidator.check(entry.data))
 			throw new Error("Invalid saved board setting");
 		const value = entry.data as Static<typeof SettingSchema>;
-		if (value.sessionId === ctx.sessionManager.getSessionId())
-			enabled = value.enabled ?? undefined;
+		if (value.sessionId === ctx.sessionManager.getSessionId()) {
+			if (value.mode !== undefined) mode = value.mode;
+			else if (value.enabled !== null) mode = value.enabled ? "on" : "off";
+		}
 	}
-	return enabled;
+	return mode;
 }
 
-export function saveBoardSetting(
+export function saveBoardMode(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
-	enabled: boolean,
+	mode: BoardMode,
 ) {
 	pi.appendEntry(SETTING, {
 		sessionId: ctx.sessionManager.getSessionId(),
-		enabled,
+		enabled: mode !== "off",
+		mode,
 	});
 }
 
@@ -91,17 +95,20 @@ export function rootBoardSetting(ctx: ExtensionContext) {
 	try {
 		const config = readBoardConfig(resolve(ctx.sessionManager.getCwd()));
 		const session = sessionBoardSetting(ctx);
+		const mode: BoardMode = session ?? config.folderMode ?? config.globalMode;
 		return {
-			enabled: session ?? config.folder ?? config.global,
+			mode,
+			enabled: mode !== "off",
 			source:
 				session !== undefined
 					? "session"
-					: config.folder !== undefined
+					: config.folderMode !== undefined
 						? "folder"
 						: "global default",
 		};
 	} catch (error) {
 		return {
+			mode: "off" as const,
 			enabled: false,
 			source: "invalid configuration",
 			error: String(error),
@@ -115,16 +122,23 @@ export function parseBinding(value: unknown): BoardBinding {
 	const saved = value as BoardBinding;
 	assertSessionIdentity(saved.sessionId, saved.rootSessionId);
 	const agentName = `/${saved.sessionId}`;
-	if (saved.agentName !== agentName && !/^\/root(?:\/|$)/.test(saved.agentName))
+	if (saved.agentName !== agentName)
 		throw new Error("Board agent reference does not match its native session");
-	return {
-		...saved,
-		agentName,
-		...(saved.agentName !== agentName && !saved.legacyAgentName
-			? { legacyAgentName: saved.agentName }
-			: {}),
-	};
+	return { ...saved, agentName };
 }
+export function boardMode(ctx: ExtensionContext): BoardMode {
+	const sessionId = ctx.sessionManager.getSessionId();
+	assertSessionIdentity(sessionId);
+	let saved: BoardBinding | undefined;
+	for (const entry of ctx.sessionManager.getEntries()) {
+		if (entry.type !== "custom" || entry.customType !== BINDING) continue;
+		const candidate = parseBinding(entry.data);
+		if (candidate.sessionId === sessionId) saved = candidate;
+	}
+	if (saved?.upstream) return saved.enabled ? "on" : "off";
+	return rootBoardSetting(ctx).mode;
+}
+
 export function binding(ctx: ExtensionContext): BoardBinding {
 	const sessionId = ctx.sessionManager.getSessionId();
 	assertSessionIdentity(sessionId);
@@ -147,7 +161,7 @@ export function binding(ctx: ExtensionContext): BoardBinding {
 			databasePath: resolve(ownerFolder, ".pi", "agent-message-board.sqlite"),
 			enabled: false,
 		}),
-		enabled: rootBoardSetting(ctx).enabled,
+		enabled: rootBoardSetting(ctx).mode === "on",
 	};
 }
 function assertSessionIdentity(...ids: string[]) {
@@ -173,18 +187,7 @@ export function members(ctx: ExtensionContext): BoardBinding[] {
 		if (value.rootSessionId === own.sessionId && value.boardId === own.boardId)
 			found.set(value.sessionId, value);
 	}
-	const directory = [...found.values()];
-	return directory.map((member) => {
-		if (member.parentSessionId || !member.legacyAgentName) return member;
-		const path = member.legacyAgentName;
-		const parent = directory.find(
-			(entry) =>
-				(entry.legacyAgentName ??
-					(entry.sessionId === own.rootSessionId ? "/root" : undefined)) ===
-				path.slice(0, path.lastIndexOf("/")),
-		);
-		return parent ? { ...member, parentSessionId: parent.sessionId } : member;
-	});
+	return [...found.values()];
 }
 export function saveMember(pi: ExtensionAPI, value: BoardBinding) {
 	pi.appendEntry(MEMBER, value);
@@ -220,32 +223,12 @@ export function removeMember(pi: ExtensionAPI, value: BoardBinding) {
 	pi.appendEntry(REMOVED, value);
 }
 
-/** Legacy names are aliases from native-session records, never access grants. */
 export function boardAliases(
 	ctx: ExtensionContext,
 	boardId = binding(ctx).boardId,
 ): [string, string][] {
 	const own = binding(ctx);
-	const aliases = new Map<string, string>();
 	if (own.boardId === boardId && own.sessionId === own.rootSessionId)
-		aliases.set("/root", own.agentName);
-	for (const entry of ctx.sessionManager.getEntries()) {
-		if (entry.type !== "custom") continue;
-		let member: BoardBinding;
-		if ([BINDING, MEMBER, REMOVED].includes(entry.customType))
-			member = parseBinding(entry.data);
-		else if (
-			entry.customType === CHILD &&
-			childSchemaValidator.check(entry.data)
-		)
-			member = parseBinding((entry.data as BoardChild).binding);
-		else continue;
-		if (member.boardId === boardId && member.legacyAgentName) {
-			const previous = aliases.get(member.legacyAgentName);
-			if (previous && previous !== member.agentName)
-				throw new Error("Ambiguous saved board agent reference");
-			aliases.set(member.legacyAgentName, member.agentName);
-		}
-	}
-	return [...aliases];
+		return [["/root", own.agentName]];
+	return [];
 }

@@ -1,38 +1,24 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { CodexConversionConfig } from "../adapter/activation/config.ts";
 import {
-	registerCodexToolProviderPolicy,
-	registerCodexToolProviderResolver,
-	resolveCodexToolProvider,
-} from "../adapter/codex-tool-provider.ts";
-import { isResponsesModel } from "../adapter/prompt/codex-model.ts";
+	APPLY_PATCH_REPLACED_TOOL_NAMES,
+	APPLY_PATCH_TOOL_NAME,
+} from "../adapter/activation/tool-set.ts";
 import {
 	registerApplyPatchResultEvent,
-	registerApplyPatchTool,
+	createApplyPatchTool,
 } from "../tools/apply-patch/tool.ts";
-import { registerExecCommandTool } from "../tools/exec/command-tool.ts";
-import { registerWriteStdinTool } from "../tools/exec/write-stdin-tool.ts";
-import { registerViewImageTool } from "../tools/view-image/tool.ts";
+import { createExecCommandTool } from "../tools/exec/command-tool.ts";
+import { createWriteStdinTool } from "../tools/exec/write-stdin-tool.ts";
+import { createViewImageTool } from "../tools/view-image/tool.ts";
+import { VM_AUDIO_RESULT_MAX } from "../tools/vm-mode/limits.ts";
+import { createReadAudioTool } from "../tools/read-audio/tool.ts";
+import { createImageDescription } from "../tools/view-image/description.ts";
+import { modelsTool } from "../adapter/code-mode/models-tool.ts";
 import type { CodexExtensionRuntime } from "./runtime.ts";
 
 export interface CodexToolRegistration {
 	applyConfig(config: CodexConversionConfig): void;
-	shutdown(): void;
-}
-
-export function isExplicitlyConfiguredToolProvider(
-	model: Model<Api> | undefined,
-	config: CodexConversionConfig,
-): boolean {
-	const provider = model?.provider?.trim().toLowerCase();
-	return Boolean(
-		isResponsesModel(model) &&
-		provider &&
-		config.scope.additionalProviders.some(
-			(entry) => entry.trim().toLowerCase() === provider,
-		),
-	);
 }
 
 export function registerCodexTools(
@@ -41,49 +27,66 @@ export function registerCodexTools(
 ): CodexToolRegistration {
 	registerApplyPatchResultEvent(pi);
 	pi.registerTool(runtime.autoReasoning.tool);
-	const allowsProvider = (model: Model<Api> | undefined) =>
-		isExplicitlyConfiguredToolProvider(model, runtime.state.config);
-	const unregisterProviderPolicy = registerCodexToolProviderPolicy(
-		pi,
-		(model) => allowsProvider(model as Model<Api> | undefined),
-	);
-	const unregisterProviderResolver = registerCodexToolProviderResolver(
-		pi,
-		(ctx) =>
-			resolveCodexToolProvider(ctx, (model) =>
-				allowsProvider(model as Model<Api> | undefined),
-			),
-	);
+	pi.registerTool(modelsTool);
 	const renderOptions = (config: CodexConversionConfig) => ({
 		customRendering: config.ui.toolRenaming,
 	});
+	// PCC selects these explicitly. Pi must not add them back on reload.
+	const coreLoadout = { defaultActive: false };
 	const registerCore = (config: CodexConversionConfig) => {
-		registerApplyPatchTool(pi, {
-			customRustBinariesDir: config.tools.customRustBinariesDir,
-			showDiffWhenCollapsed: config.ui.toolDetails === "preview",
+		pi.registerTool({
+			...createApplyPatchTool({
+				customRustBinariesDir: config.tools.customRustBinariesDir,
+				showDiffWhenCollapsed: config.ui.toolDetails === "preview",
+			}),
+			...coreLoadout,
+			prepareLoadout: ({ callable }) => {
+				// Standalone patch replaces edit/write in requests, while Pi retains both selections for resume.
+				if (
+					!runtime.state.appliedRuntimeKind &&
+					callable.some(({ name }) => name === APPLY_PATCH_TOOL_NAME)
+				)
+					return { hiddenDeclarations: APPLY_PATCH_REPLACED_TOOL_NAMES };
+				return undefined;
+			},
 		});
-		registerExecCommandTool(pi, runtime.tracker, runtime.sessions, {
-			...renderOptions(config),
-			showOutputWhenCollapsed: true,
+		pi.registerTool({
+			...createExecCommandTool(runtime.tracker, runtime.sessions, {
+				...renderOptions(config),
+				showOutputWhenCollapsed: true,
+			}),
+			...coreLoadout,
 		});
-		registerWriteStdinTool(pi, runtime.sessions, {
-			showOutputWhenCollapsed: true,
+		pi.registerTool({
+			...createWriteStdinTool(runtime.sessions, {
+				showOutputWhenCollapsed: true,
+			}),
+			...coreLoadout,
 		});
-		registerViewImageTool(pi, {
-			customRustBinariesDir: config.tools.customRustBinariesDir,
-			describeForTextModels: config.tools.viewImageFallback,
-			...renderOptions(config),
+		pi.registerTool({
+			...createViewImageTool({
+				customRustBinariesDir: config.tools.customRustBinariesDir,
+				describeForTextModels: createImageDescription(pi, config.tools),
+				...renderOptions(config),
+			}),
+			...coreLoadout,
+		});
+		pi.registerTool({
+			...createReadAudioTool(pi, {
+				...renderOptions(config),
+				nestedResultLimit: () =>
+					runtime.state.executionMode === "vm"
+						? VM_AUDIO_RESULT_MAX
+						: undefined,
+			}),
+			...coreLoadout,
 		});
 	};
 	registerCore(runtime.state.config);
 	return {
 		applyConfig(config) {
 			registerCore(config);
-			runtime.sessions.setBaseEnv(runtime.execEnv(config));
-		},
-		shutdown() {
-			unregisterProviderResolver();
-			unregisterProviderPolicy();
+			runtime.sessions.setBaseEnv({ ...process.env });
 		},
 	};
 }

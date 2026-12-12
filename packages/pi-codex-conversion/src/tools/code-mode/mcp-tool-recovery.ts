@@ -6,7 +6,7 @@ export function missingMcpToolMessage(
 	namespaces: readonly string[],
 	exactNamespace?: string,
 ): string | undefined {
-	if (!exactNamespace && !/^mcp__.+__.+$/.test(name)) return undefined;
+	if (!exactNamespace && !/^_*mcp__[A-Za-z0-9_]+$/.test(name)) return undefined;
 	let identity: string;
 	if (exactNamespace) {
 		identity = `MCP namespace ${JSON.stringify(exactNamespace)}`;
@@ -22,11 +22,10 @@ export function missingMcpToolMessage(
 		} else if (matches.length > 1) {
 			identity = `Ambiguous MCP namespace ${JSON.stringify(matches)}; confirm the server`;
 		} else {
-			const prefix = name.slice(0, name.indexOf("__", 5));
-			identity = `MCP namespace prefix ${JSON.stringify(prefix)} inferred from the tool name; normalized names can be ambiguous, so confirm the server`;
+			identity = "Check ALL_TOOLS for current MCP server bindings";
 		}
 	}
-	return `Missing MCP tool: ${name}. ${identity}. If that server connects, retry in a new exec cell. If failures repeat, suggest disabling that specific server to the user.`;
+	return `Unavailable MCP tool: ${name}. ${identity}. If the server just connected or changed tools, start a new exec cell.`;
 }
 
 export function mcpToolNamespaces(

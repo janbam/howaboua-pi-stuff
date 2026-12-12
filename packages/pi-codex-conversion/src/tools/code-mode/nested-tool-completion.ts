@@ -10,19 +10,19 @@ export async function runCodeModeToolWithHooks(
 	context: ToolExecutionContext,
 	signal: AbortSignal,
 	run: (context: ToolExecutionContext) => Promise<unknown>,
+	dispatchViaPi?: true,
 ): Promise<unknown> {
 	let call: CodeModeToolCompletionCall | undefined;
 	if (context.completion) {
 		try {
 			if (!context.toolCallId || !context.extensionContext)
-				throw new Error(
-					"Code Mode nested tool completion context is unavailable",
-				);
+				throw new Error("Nested tool completion context is unavailable");
 			call = {
 				toolName,
 				input: structuredClone(input),
 				toolCallId: context.toolCallId,
 				originalExecCallId: context.originalExecCallId,
+				...(dispatchViaPi ? { dispatchViaPi } : {}),
 				cwd: context.cwd,
 				extensionContext: context.extensionContext,
 				signal,
@@ -30,7 +30,7 @@ export async function runCodeModeToolWithHooks(
 				result: undefined,
 			};
 		} catch (error) {
-			console.error("Code Mode completion snapshot failed", error);
+			console.error("Nested tool completion snapshot failed", error);
 		}
 	}
 	let phase: "preflight" | "execution" = "preflight";
@@ -46,7 +46,13 @@ export async function runCodeModeToolWithHooks(
 			}
 		: context;
 	try {
-		await runCodeModeToolPreflight(toolName, input, invocationContext, signal);
+		await runCodeModeToolPreflight(
+			toolName,
+			input,
+			invocationContext,
+			signal,
+			dispatchViaPi,
+		);
 		phase = "execution";
 		const result = await run(invocationContext);
 		if (call && !captured) call.result = result;
@@ -65,7 +71,7 @@ export async function runCodeModeToolWithHooks(
 			try {
 				await context.completion?.(call);
 			} catch (error) {
-				console.error("Code Mode completion subscriber failed", error);
+				console.error("Nested tool completion subscriber failed", error);
 			}
 		}
 	}

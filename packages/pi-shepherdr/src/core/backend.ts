@@ -19,18 +19,19 @@ import type {
 	PaneInfo,
 	PeerChannel,
 	PeerMessage,
+	SessionView,
 } from "../types.js";
+import type { AssistantReader } from "../session-reader.js";
 import { CoreAdmission } from "./admission.js";
 import { CoreClient } from "./client.js";
 import { openCoreFocusChannel } from "./focus-channel.js";
-import type { CoreMachine } from "./machines.js";
+import { type CoreMachine, coreMachines } from "./machines.js";
 import { object } from "./protocol.js";
 import { RemoteCoreEndpoint } from "./remote-endpoint.js";
-import { CoreRemoteReader } from "./remote-reader.js";
 import { terminalPeer } from "./terminal-peer.mjs";
 
 export const CORE_REQUIRED =
-	"Agent operations require Herdr Core 0.1.18+. Legacy Herdr TUI is unsupported. Start Pi in a fresh Core terminal. Help, current-session command discovery and /herdr settings remain available. Last legacy Shepherdr: 0.2.27, unmaintained source for forks: https://github.com/IgorWarzocha/howaboua-pi-stuff/tree/5ede06bdc32da2b513f0709966af1f32908f243c/packages/pi-shepherdr";
+	"Agent operations require Herdr Core 0.1.18+. Legacy Herdr TUI is unsupported. Start Pi in a fresh Core terminal. Call agents with {} to list actions or { commands: true } to list this session's slash commands. /herdr settings remain available. Last legacy Shepherdr: 0.2.27, unmaintained source for forks: https://github.com/IgorWarzocha/howaboua-agent-stuff/tree/5ede06bdc32da2b513f0709966af1f32908f243c/packages/pi-shepherdr";
 
 export class CoreConnection {
 	private readonly peer = terminalPeer((method, params) =>
@@ -47,13 +48,20 @@ export class CoreConnection {
 		socketPath = process.env["HC_TERMINAL_SOCKET"],
 		remote?: CoreMachine,
 		onNotice?: (message: string) => void,
+		onTransportLoss?: (error: Error) => void,
 	) {
 		if (!socketPath) throw new Error(CORE_REQUIRED);
 		this.remote = remote;
 		this.socketPath = socketPath;
 		this.admission = new CoreAdmission(socketPath, remote?.id);
 		this.core = remote
-			? new RemoteCoreEndpoint(socketPath, remote, this.admission, onNotice)
+			? new RemoteCoreEndpoint(
+					socketPath,
+					remote,
+					this.admission,
+					onNotice,
+					onTransportLoss,
+				)
 			: new CoreClient(socketPath);
 		this.reader =
 			this.core instanceof RemoteCoreEndpoint
@@ -91,6 +99,9 @@ export class CoreConnection {
 			throw new Error("Core returned no machine name");
 		return { id: core["id"], name: core["name"] };
 	}
+	machines(): Promise<CoreMachine[]> {
+		return coreMachines(this.core);
+	}
 	async machineIdentity() {
 		const core = await this.coreIdentity();
 		return {
@@ -112,10 +123,7 @@ export class CoreConnection {
 		signal?: AbortSignal,
 	): Promise<unknown> {
 		if (this.core instanceof RemoteCoreEndpoint)
-			return this.core.call(
-				{ op: "saved_session", path, history },
-				{ ...(signal ? { signal } : {}) },
-			);
+			return this.core.readSavedSession(path, history, signal);
 		return this.admission.run(
 			"bulk",
 			() => readSavedNotesSession(path, signal, history),
@@ -171,7 +179,7 @@ export class CoreConnection {
 	contextRelayPath(): string {
 		if (!(this.core instanceof RemoteCoreEndpoint))
 			throw new Error(
-				"Shared context relay is unavailable; open /herdr → Status to retry sharing",
+				"Shared context relay is unavailable. In the controller Pi session, run /herdr and select Status → Refresh and reconnect.",
 			);
 		return this.core.bridge.contextRelayPath();
 	}
@@ -207,7 +215,7 @@ export class CoreConnection {
 				(result["result"] !== undefined && typeof result["result"] !== "string")
 			)
 				throw new Error(
-					"Remote delivery was not acknowledged; inspect the target before retrying",
+					"Remote delivery unconfirmed. Inspect the target before retrying",
 				);
 			return {
 				command: result["command"],
@@ -243,7 +251,7 @@ export class CoreConnection {
 			);
 			if (typeof result !== "string")
 				throw new Error(
-					"Remote extension reply was not acknowledged; inspect the target before retrying",
+					"Remote extension reply unconfirmed. Inspect the target before retrying",
 				);
 			return result;
 		}
@@ -314,5 +322,29 @@ export class CoreConnection {
 			closed = true;
 			subscription.close();
 		};
+	}
+}
+
+class CoreRemoteReader implements AssistantReader {
+	private readonly endpoint: RemoteCoreEndpoint;
+	constructor(endpoint: RemoteCoreEndpoint) {
+		this.endpoint = endpoint;
+	}
+	async view(path?: string): Promise<SessionView> {
+		if (!path) return {};
+		return object(
+			await this.endpoint.call({ op: "view", path }),
+		) as SessionView;
+	}
+	async latest(path?: string) {
+		return (await this.view(path)).assistant;
+	}
+	watch(
+		paths: string[],
+		onChange: (path: string) => void,
+		onError: (error: Error) => void,
+		signal: AbortSignal,
+	): Promise<() => void> {
+		return this.endpoint.bridge.watch(paths, onChange, onError, signal);
 	}
 }

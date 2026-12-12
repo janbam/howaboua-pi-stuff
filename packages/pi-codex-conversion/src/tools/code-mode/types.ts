@@ -37,6 +37,7 @@ export interface CustomToolDefinition extends CodeModeToolMetadata {
 	command: string;
 	args: string[];
 	input: CustomToolInputMode;
+	discovery?: "empty" | undefined;
 	sourcePath: string;
 	disabledReason?: string | undefined;
 }
@@ -48,15 +49,15 @@ export interface ProgrammaticCodeModeToolDefinition extends CodeModeToolMetadata
 	isBlocking?(input: unknown): boolean;
 	/** For deferred tools: true enables availability notices, false omits catalogue listing. */
 	discoverWhenDeferred?: boolean | undefined;
-	/** Compact callable spine; full help remains in ALL_TOOLS. */
+	/** Compact callable spine; full contract remains in ALL_TOOLS. */
 	discoveryUsage?: string | undefined;
-	/** Help entries accept no argument or {} without performing an operation. Server summaries own MCP discovery. */
-	discovery?: "help" | "server" | undefined;
-	/** The nested input adapter accepts an omitted argument, independently of help-only discovery. */
+	/** Empty-call discovery accepts no argument or {} without performing an operation. Server summaries own MCP discovery. */
+	discovery?: "empty" | "server" | undefined;
+	/** The nested input adapter accepts an omitted argument, independently of empty-call discovery. */
 	inputOptional?: boolean | undefined;
 	translatePromptMetadata?: boolean | undefined;
 	executionMode?: "sequential" | "parallel" | undefined;
-	/** Pi or the adapter owns argument preparation and admission hooks. */
+	/** The adapter wraps its own hook policy, or the delegate uses only Pi's pipeline. */
 	executionPipeline?: "pi" | "adapter" | undefined;
 	/** Protected results reach the model, never JavaScript. */
 	opaqueResult?: boolean | undefined;
@@ -97,6 +98,7 @@ export interface ToolExecutionContext {
 	completion?: CodeModeToolCompletion | undefined;
 	onUpdate?: ((result: AgentToolResult<unknown>) => void) | undefined;
 	captureResult?: ((result: RuntimeToolResult) => void) | undefined;
+	reportNestedFailure?: ((error: string) => void) | undefined;
 	captureOpaqueResult?:
 		| ((output: OpaqueToolOutput, images: RuntimeContentItem[]) => void)
 		| undefined;
@@ -129,10 +131,7 @@ export interface CodeModeNestedRenderContext extends Partial<KeybindingHints> {
 	invalidate?: (() => void) | undefined;
 }
 
-export interface CodeModeRenderContext extends CodeModeNestedRenderContext {
-	executionStarted?: boolean | undefined;
-	isPartial?: boolean | undefined;
-}
+export type CodeModeRenderContext = CodeModeNestedRenderContext;
 
 export interface RuntimeToolResult {
 	terminate?: boolean | undefined;
@@ -157,10 +156,18 @@ export interface RuntimeToolTrace {
 }
 
 export interface RuntimeContentItem {
-	type: "input_text" | "input_image";
+	type: "input_text" | "input_image" | "input_audio";
 	text?: string;
 	image_url?: string;
+	audio_url?: string;
 	detail?: "auto" | "low" | "high" | "original" | null;
+}
+
+export interface RuntimeNestedFailure {
+	name: string;
+	error: string;
+	count: number;
+	tracedCount?: number | undefined;
 }
 
 export interface OpaqueToolOutput {
@@ -212,7 +219,10 @@ export type RuntimeResponse = (
 	terminate?: true | undefined;
 	maxOutputTokens?: number | undefined;
 	missingCell?: true | undefined;
+	vmReset?: true | undefined;
 	execSessionIds?: number[] | undefined;
+	nestedFailures?: RuntimeNestedFailure[] | undefined;
+	omittedNestedFailures?: number | undefined;
 	traces?: RuntimeToolTrace[] | undefined;
 	droppedTraceCount?: number | undefined;
 };

@@ -1,38 +1,28 @@
 import {
 	getSettingsListTheme,
 	type ExtensionContext,
-	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { SettingsList, type TUI } from "@earendil-works/pi-tui";
-import { normalizeVoiceApiProvider } from "../../../adapter/activation/config.ts";
-import type {
-	CodexConversionConfig,
-	VoiceContextModel,
-	LunaCacheKeepaliveMinutes,
-} from "../../../adapter/activation/config.ts";
-import type { ExecutionMode } from "../../../adapter/activation/execution-mode.ts";
+import type { CodexConversionConfig } from "../../../adapter/activation/config.ts";
+import {
+	EXECUTION_MODE_LABELS,
+	executionModeFromLabel,
+} from "../../../adapter/activation/execution-mode.ts";
 import type { CodexSettingsScreenOptions } from "../screen.ts";
 import { openCodexConfigInExternalEditor } from "../config-editor.ts";
 import { buildConfigSettings, type ConfigSetting } from "../config-items.ts";
-import { TextSettingSubmenu } from "../config-items-shared.ts";
 import type { SettingsTab } from "../tabs.ts";
-import { nativeDevicePicker } from "../native-device-picker.ts";
-import { contextWindowPicker } from "../context-window-picker.ts";
 
 export function createSettingsConfiguration(
 	ctx: ExtensionContext,
 	options: CodexSettingsScreenOptions,
 	tui: TUI,
-	theme: Theme,
 	done: (result: void) => void,
-	availableContextModels: VoiceContextModel[],
 ) {
 	let draft = options.initialConfig;
 	let activeTab: SettingsTab = options.initialTab ?? "adapter";
 	let settingsList: SettingsList;
-	let devicePickerOpen = false;
-	let contextWindowPickerOpen = false;
-	let apiProviderPickerOpen = false;
+	let submenuOpen = false;
 
 	const runEditConfig = async () => {
 		if (!options.onChange(draft)) {
@@ -78,208 +68,64 @@ export function createSettingsConfiguration(
 				? [
 						{
 							item: {
+								id: "adapterEnabled",
+								label: "Adapter enabled",
+								description:
+									"Apply Codex tools and prompt conversion in this conversation.",
+								currentValue: options.adapterEnabled.current() ? "on" : "off",
+								values: ["off", "on"],
+							},
+						},
+						{
+							item: {
 								id: "executionMode",
 								description:
-									"Structured: standard JSON schemas. Code: fresh JavaScript cells. VM Code: JavaScript bindings kept for this conversation. TS Notebook: persistent TypeScript with checkpoints and concurrent cells.",
+									"How the model runs tools in code. VM Code keeps JS state for the conversation. Code runs fresh JS each call. TS Notebook adds persistent TypeScript with checkpoints.",
 								label: "Execution mode",
-								currentValue: formatExecutionMode(draft.executionMode),
-								values: ["Structured", "Code", "VM Code", "TS Notebook"],
+								currentValue: EXECUTION_MODE_LABELS[draft.executionMode],
+								values: Object.values(EXECUTION_MODE_LABELS),
 							},
 							update: (value: string, current: CodexConversionConfig) => ({
 								...current,
-								executionMode: parseExecutionMode(value),
+								executionMode: executionModeFromLabel(value),
 							}),
-						},
-					]
-				: []),
-			...(activeTab === "voice" && options.lanVoiceServer
-				? [
-						{
-							item: {
-								id: "lanVoiceServer",
-								description:
-									"Serve this session\u0027s voice interface to a browser on your local network. Stops when the session changes.",
-								label: "LAN voice server",
-								currentValue: options.lanVoiceServer.status().running
-									? "on"
-									: "off",
-								values: ["off", "on"],
-							},
 						},
 					]
 				: []),
 			...buildConfigSettings(
 				activeTab,
 				draft,
-				theme,
-				availableContextModels,
-				ctx,
-				options.adapterEnabled.current(),
-				options.hasWebSearch?.(),
-			).map((definition): ConfigSetting => {
-				if (definition.item.id === "apiProvider")
-					return {
-						...definition,
-						item: {
-							...definition.item,
-							submenu: (value, back) => {
-								apiProviderPickerOpen = true;
-								return new TextSettingSubmenu(
-									definition.item.label,
-									definition.item.description,
-									value,
-									(selected) => {
-										if (!normalizeVoiceApiProvider(selected)) {
-											ctx.ui.notify(
-												"Enter a name, at most 512 bytes, without surrounding whitespace or control characters.",
-												"error",
-											);
-											return;
-										}
-										apiProviderPickerOpen = false;
-										back(selected);
-									},
-									() => {
-										apiProviderPickerOpen = false;
-										back();
-									},
-									theme,
-								);
-							},
-						},
-					};
-				return definition;
-			}),
-			...(activeTab === "context"
-				? [
-						{
-							item: {
-								id: "contextWindows",
-								label: "Context windows (openai-codex)",
-								currentValue: "",
-								description:
-									"Set local capacity per model in Pi models.json. Global, regardless of the Editing scope above.",
-								submenu: (_value: string, back: () => void) => {
-									contextWindowPickerOpen = true;
-									return contextWindowPicker(
-										ctx,
-										theme,
-										options.setModel,
-										options.waitForIdle,
-										() => {
-											contextWindowPickerOpen = false;
-											back();
-										},
-									);
-								},
-							},
-						},
-					]
-				: []),
-			...(activeTab === "voice"
-				? (["inputDevice", "outputDevice"] as const).map(
-						(key): ConfigSetting => ({
-							item: {
-								id: key,
-								label: key === "inputDevice" ? "Microphone" : "Speaker",
-								description:
-									"Native audio only; applies on the next local start. Browser and handed-off audio keep their own devices.",
-								currentValue: draft.voice[key] ?? "System default",
-								submenu: (_value, back) => {
-									devicePickerOpen = true;
-									return nativeDevicePicker(
-										key,
-										draft.voice[key],
-										(value) => {
-											devicePickerOpen = false;
-											back(value);
-										},
-										theme,
-										() => tui.requestRender(),
-										draft.tools.customRustBinariesDir,
-									);
-								},
-							},
-							update: (value, current) => {
-								const voice = { ...current.voice, audioSetupCompleted: true };
-								if (value) voice[key] = value;
-								else delete voice[key];
-								return { ...current, voice };
-							},
-						}),
-					)
-				: []),
+				options.configScope.current() === "global" ? ctx : { model: ctx.model },
+				activeTab === "tools" &&
+					options.configScope.imageDescriptionFallbackBlocked(),
+			),
 		];
 		list = new SettingsList(
-			buildSettings().map(({ item }) => item),
+			buildSettings().map(({ item }) => {
+				const originalSubmenu = item.submenu;
+				if (!originalSubmenu) return item;
+				return {
+					...item,
+					submenu: (current, doneSubmenu) => {
+						submenuOpen = true;
+						return originalSubmenu(current, (selected) => {
+							submenuOpen = false;
+							doneSubmenu(selected);
+						});
+					},
+				};
+			}),
 			8,
 			getSettingsListTheme(),
 			(id, value) => {
 				const definition = buildSettings().find(({ item }) => item.id === id);
-				// Apply the session switch without persisting it into global or project config.
-				if (definition?.action === "adapter-enabled") {
+				if (id === "adapterEnabled") {
 					options.adapterEnabled.set(value === "on");
-					for (const { item } of buildSettings())
-						list.updateValue(item.id, item.currentValue);
 					tui.requestRender();
 					return;
 				}
-				if (
-					definition?.action === "edit-config" ||
-					(id === "taskBoundaryReminder" && value === "custom (edit JSON)")
-				) {
+				if (definition?.action === "edit-config") {
 					void runEditConfig();
-					return;
-				}
-				if (definition?.action === "project-cache-keepalive") {
-					const interval =
-						value === "off"
-							? draft.openai.cacheKeepaliveIntervalMinutes
-							: value === "55 mins"
-								? 55
-								: 25;
-					const nextDraft = options.onProjectCacheKeepalive(
-						value !== "off",
-						interval,
-					);
-					if (nextDraft) {
-						draft = nextDraft;
-						for (const { item } of buildSettings())
-							list.updateValue(item.id, item.currentValue);
-					} else {
-						list.updateValue(id, definition.item.currentValue);
-					}
-					tui.requestRender();
-					return;
-				}
-				if (
-					definition?.action === "global-luna-cache-keepalive" ||
-					definition?.action === "global-luna-cache-keepalive-interval"
-				) {
-					const editingInterval =
-						definition.action === "global-luna-cache-keepalive-interval";
-					const minutes = editingInterval
-						? draft.openai.lunaCacheKeepaliveMinutes
-						: ((value === "off"
-								? 0
-								: Number.parseInt(value, 10)) as LunaCacheKeepaliveMinutes);
-					const interval = editingInterval
-						? value === "4.5 mins"
-							? 4.5
-							: 2.5
-						: draft.openai.lunaCacheKeepaliveIntervalMinutes;
-					const nextDraft = options.onGlobalLunaCacheKeepalive(
-						minutes,
-						interval,
-					);
-					if (nextDraft) {
-						draft = nextDraft;
-						for (const { item } of buildSettings())
-							list.updateValue(item.id, item.currentValue);
-					} else {
-						list.updateValue(id, definition.item.currentValue);
-					}
-					tui.requestRender();
 					return;
 				}
 				if (id === "configScope") {
@@ -299,34 +145,16 @@ export function createSettingsConfiguration(
 					tui.requestRender(true);
 					return;
 				}
-				if (id === "lanVoiceServer" && options.lanVoiceServer) {
-					const previousValue = options.lanVoiceServer.status().running
-						? "on"
-						: "off";
-					void options.lanVoiceServer
-						.setEnabled(value === "on")
-						.then((status) => {
-							list.updateValue(id, status.running ? "on" : "off");
-							tui.requestRender();
-						})
-						.catch(() => {
-							list.updateValue(id, previousValue);
-							tui.requestRender();
-						});
-					return;
-				}
 				if (!definition?.update) return;
 				const previousValue = definition.item.currentValue;
 				const nextDraft = definition.update(value, draft);
-				if (options.onChange(nextDraft)) {
-					draft = nextDraft;
-					if (activeTab === "context" || id === "voiceModel") {
-						settingsList = createSettingsList();
-						settingsList.selectItem(id);
-					} else {
-						for (const { item } of buildSettings())
-							list.updateValue(item.id, item.currentValue);
-					}
+				if (options.onChange(nextDraft, draft)) {
+					draft =
+						id === "modelScope" || id === "viewImageFallback"
+							? options.configScope.reload()
+							: nextDraft;
+					for (const { item } of buildSettings())
+						list.updateValue(item.id, item.currentValue);
 				} else {
 					list.updateValue(id, previousValue);
 				}
@@ -348,15 +176,11 @@ export function createSettingsConfiguration(
 		get list() {
 			return settingsList;
 		},
-		get contextWindowPickerOpen() {
-			return contextWindowPickerOpen;
-		},
-		get pickerOpen() {
-			return (
-				devicePickerOpen || contextWindowPickerOpen || apiProviderPickerOpen
-			);
+		get submenuOpen() {
+			return submenuOpen;
 		},
 		activateTab(tab: SettingsTab) {
+			submenuOpen = false;
 			activeTab = tab;
 			settingsList = createSettingsList();
 		},
@@ -366,17 +190,3 @@ export function createSettingsConfiguration(
 export type SettingsConfiguration = ReturnType<
 	typeof createSettingsConfiguration
 >;
-
-function formatExecutionMode(mode: ExecutionMode): string {
-	if (mode === "vm") return "VM Code";
-	if (mode === "ts") return "TS Notebook";
-	if (mode === "code") return "Code";
-	return "Structured";
-}
-
-function parseExecutionMode(value: string): ExecutionMode {
-	if (value === "VM Code") return "vm";
-	if (value === "TS Notebook") return "ts";
-	if (value === "Code") return "code";
-	return "normal";
-}

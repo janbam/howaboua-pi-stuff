@@ -8,13 +8,12 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { listActivePackageDirs } from "./active-packages.mjs";
+import { listWorkspaceDirs } from "./workspace-dirs.mjs";
 import { bundleExcludedPackages } from "./aggregate-package-policy.mjs";
 import { promotePendingChangesets } from "./pending-changesets.mjs";
 
 const root = process.cwd();
 const changesetDir = join(root, ".changeset");
-const packagesDir = join(root, "packages");
 const aggregateNames = new Set([
 	"@howaboua/pi-stuff",
 	"@howaboua/pi-extensions",
@@ -91,23 +90,22 @@ function parseChangeset(text) {
 	return { packages, body: match[2].trim() };
 }
 
-function cleanBody(body) {
-	return body
-		.replace(/^#+\s+/gm, "")
-		.replace(/\s+/g, " ")
-		.trim()
-		.replace(/\.$/, "");
+function formatBundledChange({ name, body }) {
+	const label = `- **${name}**`;
+	if (!body) return `${label}: Updated bundled package.`;
+	if (!body.includes("\n") && !body.startsWith("- "))
+		return `${label}: ${/[.!?]$/.test(body) ? body : `${body}.`}`;
+	const nested = body
+		.split("\n")
+		.map((line) => (line ? `  ${line}` : ""))
+		.join("\n");
+	return `${label}:\n\n${nested}`;
 }
 
 function writeAggregateChangeset(filename, packages, includedChanges) {
 	const frontmatter = packages.map((name) => `"${name}": patch`).join("\n");
-	const bullets = includedChanges
-		.map(
-			({ name, body }) =>
-				`- ${name}: ${cleanBody(body) || "Updated bundled package"}.`,
-		)
-		.join("\n");
-	const content = `---\n${frontmatter}\n---\n\nInclude bundled package updates:\n\n${bullets}\n`;
+	const bullets = includedChanges.map(formatBundledChange).join("\n");
+	const content = `---\n${frontmatter}\n---\n\nBundled updates:\n\n${bullets}\n`;
 	writeFileSync(join(changesetDir, filename), content);
 	console.log(`Wrote ${filename} for ${packages.join(", ")}.`);
 }
@@ -140,16 +138,13 @@ for (const file of readdirSync(changesetDir).sort()) {
 	}
 }
 
-const packageInfos = listActivePackageDirs(root).map((dir) => ({
-	dir,
-	pkg: readJson(join(packagesDir, dir, "package.json")),
-}));
+const packages = listWorkspaceDirs(root).map((dir) =>
+	readJson(join(root, dir, "package.json")),
+);
 
 const removedBundledPackages = removedBundledPackageChanges(
 	new Set(
-		packageInfos
-			.filter(({ pkg }) => pkg.private !== true)
-			.map(({ pkg }) => pkg.name),
+		packages.filter((pkg) => pkg.private !== true).map((pkg) => pkg.name),
 	),
 );
 const changedExtensions = removedBundledPackages.filter(
@@ -159,7 +154,7 @@ const changedSkills = removedBundledPackages.filter(
 	({ kind }) => kind === "skill",
 );
 
-for (const { pkg } of packageInfos) {
+for (const pkg of packages) {
 	if (
 		pkg.private === true ||
 		!changesByPackage.has(pkg.name) ||

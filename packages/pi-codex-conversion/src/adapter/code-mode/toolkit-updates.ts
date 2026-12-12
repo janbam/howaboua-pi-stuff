@@ -3,19 +3,19 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
-	SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import {
 	isCodexDeveloperMessageDetails,
 	type CodexDeveloperMessageDetails,
 } from "../../developer-messages.ts";
-import { formatCodeModeToolHelp } from "../../tools/code-mode/custom-tool-prompt.ts";
+import { formatCodeModeToolContract } from "../../tools/code-mode/execution-prompt.ts";
 import {
 	codeModeGlobalName,
 	translateCodeModeToolReferences,
 	translateCodeModeUsage,
 } from "../../tools/code-mode/tool-identity.ts";
 import type { CodeModeToolDefinition } from "../../tools/code-mode/types.ts";
+import { announcedMcpServers } from "../../prompt/mcp-server-section.ts";
 
 export const CODEX_TOOLKIT_UPDATE_TYPE = "codex-toolkit-update";
 
@@ -67,19 +67,6 @@ export function readToolkitUpdate(value: unknown): ToolkitUpdate {
 	)
 		throw new Error("Malformed persisted toolkit update");
 	return value as ToolkitUpdate;
-}
-
-export function projectToolkitUpdate(entry: SessionEntry): SessionEntry {
-	if (entry.type !== "custom" || entry.customType !== CODEX_TOOLKIT_UPDATE_TYPE)
-		return entry;
-	const update = readToolkitUpdate(entry.data);
-	return {
-		...entry,
-		type: "custom_message",
-		content: update.content,
-		display: false,
-		details: update,
-	};
 }
 
 /** Record only at inference admission, after tool preparation. No queued turn or history rewrite. */
@@ -149,12 +136,17 @@ export function recordCodeModeToolkit(
 		visible.some((update) => update.id === latest.rootId)
 			? latest
 			: undefined;
+	const mcpServers = announcedMcpServers(messages);
 	const discoverable = catalog.filter(
 		(tool) =>
 			"command" in tool ||
 			(tool.deferLoading &&
 				tool.discoverWhenDeferred === true &&
-				tool.discovery !== "server"),
+				!(
+					tool.discovery === "server" &&
+					tool.namespace &&
+					mcpServers.has(tool.namespace.name)
+				)),
 	);
 	const current = new Map(
 		discoverable.map((tool) => [codeModeGlobalName(tool.name), tool]),
@@ -167,30 +159,32 @@ export function recordCodeModeToolkit(
 			.filter((tool) => "command" in tool && !tool.deferLoading)
 			.map((tool) => [codeModeGlobalName(tool.name), tool]),
 	);
+	const isEmptyDiscovery = (tool: CodeModeToolDefinition) =>
+		"discovery" in tool &&
+		(tool.discovery === "empty" || tool.discovery === "server");
 	const tools: ToolkitTool[] = discoverable
 		.map((tool) => ({
 			name: codeModeGlobalName(tool.name),
-			description:
-				"discovery" in tool && tool.discovery === "help"
-					? excerpt(
-							translateCodeModeToolReferences(
-								tool.description ?? "",
-								tool.name,
-							),
-						)
-					: [
-							translateCodeModeUsage(
-								"discoveryUsage" in tool && tool.discoveryUsage
-									? tool.discoveryUsage
-									: tool.usage,
-								tool.name,
-							),
-							excerpt(
-								`${"disabledReason" in tool && tool.disabledReason ? "Disabled: " : ""}${tool.description || tool.promptSnippet || ""}`,
-							),
-						]
-							.filter(Boolean)
-							.join("\n"),
+			description: isEmptyDiscovery(tool)
+				? excerpt(
+						`${"disabledReason" in tool && tool.disabledReason ? "Disabled: " : ""}${translateCodeModeToolReferences(
+							tool.description ?? "",
+							tool.name,
+						)}`,
+					)
+				: [
+						translateCodeModeUsage(
+							"discoveryUsage" in tool && tool.discoveryUsage
+								? tool.discoveryUsage
+								: tool.usage,
+							tool.name,
+						),
+						excerpt(
+							`${"disabledReason" in tool && tool.disabledReason ? "Disabled: " : ""}${tool.description || tool.promptSnippet || ""}`,
+						),
+					]
+						.filter(Boolean)
+						.join("\n"),
 			contract: toolContract(tool),
 			namespace: tool.namespace?.name ?? "",
 		}))
@@ -198,7 +192,7 @@ export function recordCodeModeToolkit(
 	const namespaces = Object.fromEntries(
 		discoverable
 			.flatMap((tool) =>
-				tool.namespace
+				tool.namespace && !("discovery" in tool && tool.discovery === "server")
 					? [[tool.namespace.name, tool.namespace.description?.trim() ?? ""]]
 					: [],
 			)
@@ -241,7 +235,7 @@ export function recordCodeModeToolkit(
 		entries.flatMap((entry) => {
 			const tool = current.get(entry.name)!;
 			return !tool.deferLoading
-				? [`- ${entry.name}:\n${formatCodeModeToolHelp(tool)}`]
+				? [`- ${entry.name}:\n${formatCodeModeToolContract(tool)}`]
 				: toolLines([entry]);
 		});
 	const instructions = Object.entries(namespaces)
@@ -253,15 +247,43 @@ export function recordCodeModeToolkit(
 			([name, description]) =>
 				`${name}${description ? `\n${description}` : ""}`,
 		);
+	const deferredTools = tools.filter(
+		(tool) => current.get(tool.name)!.deferLoading,
+	);
+	const deferredEmpty = deferredTools.filter((tool) =>
+		isEmptyDiscovery(current.get(tool.name)!),
+	);
+	const deferredWithContracts = deferredTools.filter(
+		(tool) => !isEmptyDiscovery(current.get(tool.name)!),
+	);
+	const hasPromotedStanding =
+		standingPromoted.size > 0 ||
+		discoverable.some((tool) => !tool.deferLoading);
+	const initialDeferredLines = [
+		...(deferredEmpty.length
+			? [
+					"Deferred tools (call with {} for actions/args; never guess arg names/shapes):",
+					...toolLines(deferredEmpty),
+				]
+			: []),
+		...(deferredWithContracts.length
+			? [
+					"Deferred tools (contracts and arguments in ALL_TOOLS):",
+					...toolLines(deferredWithContracts),
+				]
+			: []),
+	];
 	const content = [
-		previous
-			? "Toolkit update — current contracts in ALL_TOOLS; supersedes earlier contracts"
-			: standingPromoted.size || discoverable.some((tool) => !tool.deferLoading)
-				? "Tool contracts in ALL_TOOLS; updates supersede standing usage"
-				: "Deferred tools — contracts and arguments in ALL_TOOLS",
+		...(previous
+			? [
+					"Available tools updated: call empty-call tools with {} or inspect ALL_TOOLS; current contracts supersede earlier ones",
+				]
+			: hasPromotedStanding
+				? ["Tool contracts in ALL_TOOLS supersede earlier usage"]
+				: []),
 		...instructions,
 		...(!previous
-			? toolLines(tools.filter((tool) => current.get(tool.name)!.deferLoading))
+			? initialDeferredLines
 			: added.length
 				? ["Added:", ...updateLines(added)]
 				: []),
@@ -292,13 +314,13 @@ export function recordCodeModeToolkit(
 }
 
 function toolContract(tool: CodeModeToolDefinition): string {
-	const help = formatCodeModeToolHelp(tool);
+	const contract = formatCodeModeToolContract(tool);
 	// Executor changes also invalidate custom-tool contracts without exposing command paths in context.
 	return createHash("sha256")
 		.update(
 			"command" in tool
 				? JSON.stringify([
-						help,
+						contract,
 						tool.command,
 						tool.args,
 						tool.input,
@@ -306,8 +328,8 @@ function toolContract(tool: CodeModeToolDefinition): string {
 						tool.disabledReason,
 					])
 				: tool.discoveryUsage
-					? JSON.stringify([help, tool.discoveryUsage])
-					: help,
+					? JSON.stringify([contract, tool.discoveryUsage])
+					: contract,
 		)
 		.digest("hex");
 }
@@ -318,5 +340,8 @@ function excerpt(description: string): string {
 }
 
 function toolLines(tools: ToolkitTool[]): string[] {
-	return tools.map((tool) => `- ${tool.name}: ${tool.description}`);
+	return tools.map(
+		(tool) =>
+			`- ${tool.name}${tool.description ? `: ${tool.description}` : ""}`,
+	);
 }

@@ -47,12 +47,11 @@ async function registerImagegenInCodeMode(
 			await import("@howaboua/pi-codex-conversion/code-mode");
 		return registerCodeModeExtensionTools(pi, () => {
 			const adapted = adaptToolForCodeMode(tool, {
-				discovery: "help",
+				discovery: "empty",
 				usage:
-					"tools.image_gen__imagegen(args) // string→text(result); image→generatedImage(result); MUST NOT print/serialize base64",
+					"tools.imagegen(args) // string→text(result); image→generatedImage(result); MUST NOT print/serialize base64",
 				promptMetadata: false,
 				deferLoading: true,
-				toolName: { namespace: "image_gen", name: "imagegen" },
 				resultValue: imagegenCodeModeResult,
 			});
 			return [

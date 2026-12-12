@@ -22,6 +22,8 @@ interface CodeModeResultDetails {
 	cellId?: string | undefined;
 	status?: "running" | "yielded" | "terminated" | "result" | undefined;
 	statusPrefix?: boolean | undefined;
+	nestedFailureSummary?: boolean | undefined;
+	untracedNestedFailureSummary?: string | undefined;
 	deliveryPending?: boolean | undefined;
 	notification?: boolean | undefined;
 	traces?: RuntimeToolTrace[] | undefined;
@@ -94,14 +96,12 @@ function renderCodeModeResult(
 	const textBlocks = content
 		.filter((item) => item.type === "text" && typeof item.text === "string")
 		.map((item) => item.text ?? "");
-	const scriptErrorRenderedByTrace = Boolean(
-		details.scriptError &&
-		details.traces?.some(
-			(trace) =>
-				trace.status === "error" && trace.error === details.scriptError,
-		),
-	);
-	const status = scriptErrorRenderedByTrace ? "" : statusText(details);
+	const nestedFailure = details.nestedFailureSummary
+		? (details.untracedNestedFailureSummary ?? textBlocks[0])
+		: undefined;
+	const outputBlocks = details.nestedFailureSummary
+		? textBlocks.slice(1)
+		: textBlocks;
 	const tone = context?.isError
 		? "error"
 		: details.status === "yielded"
@@ -119,14 +119,21 @@ function renderCodeModeResult(
 		!context?.isError &&
 		!details.scriptError &&
 		!details.notification;
-	const renderOutput = (visibleTraceText: ReadonlySet<string>) => {
-		const text = textBlocks
+	const renderOutput = (
+		visibleTraceText: ReadonlySet<string>,
+		visibleTraceErrors: ReadonlySet<string>,
+	) => {
+		const status =
+			details.scriptError && visibleTraceErrors.has(details.scriptError)
+				? ""
+				: statusText(details);
+		const text = outputBlocks
 			.filter((block) => !visibleTraceText.has(block))
 			.join("\n");
 		const outputText = [text, status].filter(Boolean).join("\n");
-		if (!outputText) return undefined;
+		if (!nestedFailure && !outputText) return undefined;
 		const renderedText = theme.fg(tone, outputText);
-		const displayText = hidePreview
+		const body = hidePreview
 			? [
 					previewText(text ? theme.fg(tone, text) : "", theme, true, context),
 					status ? theme.fg(tone, status) : "",
@@ -136,6 +143,12 @@ function renderCodeModeResult(
 			: options.expanded || options.isPartial
 				? renderedText
 				: previewText(renderedText, theme, false, context);
+		const displayText = [
+			nestedFailure ? theme.fg("error", nestedFailure) : "",
+			body,
+		]
+			.filter(Boolean)
+			.join("\n");
 		return renderTextAndImages(displayText, [], theme);
 	};
 	return renderTraceAndOutput(

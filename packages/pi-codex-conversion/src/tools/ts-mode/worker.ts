@@ -7,7 +7,10 @@ import {
 	PortableGraph,
 } from "./portable-state.ts";
 import { LiveEvaluator } from "./live-evaluator.ts";
-import { createContentOutput } from "../code-mode/content-output.ts";
+import {
+	createAudioOutput,
+	createContentOutput,
+} from "../code-mode/content-output.ts";
 import type {
 	TsWorkerCommand,
 	TsWorkerEnvelope,
@@ -236,6 +239,10 @@ async function run(input: TsWorkerInput): Promise<void> {
 			throw new Error("image detail must be auto, low, high or original");
 		emit([{ type: "input_image", image_url: url, detail: requested }]);
 	};
+	const audio = createAudioOutput(
+		(url) => emit([{ type: "input_audio", audio_url: url }]),
+		text,
+	);
 	const generatedImage = (value: unknown): void => {
 		if (
 			!record(value) ||
@@ -249,7 +256,7 @@ async function run(input: TsWorkerInput): Promise<void> {
 		image(value);
 		if (value["output_hint"] !== undefined) text(value["output_hint"]);
 	};
-	const content = createContentOutput(text, image);
+	const content = createContentOutput(text, image, audio);
 	const hooks: LiveHook[] = [];
 	if (live) liveHooks = hooks;
 	const dispatchHooks = async (
@@ -298,7 +305,7 @@ async function run(input: TsWorkerInput): Promise<void> {
 				try {
 					if (hookContext.getStore() === "startup")
 						throw new Error(
-							"Pi tools are unavailable in startup hooks; run tool-dependent work in a normal cell after startup",
+							"Tools are unavailable in startup hooks. Run tool-dependent work in a normal cell after startup",
 						);
 					value = await request("tool", name, toolInput);
 					if (live && evaluator) value = evaluator.values.clone(value);
@@ -465,11 +472,11 @@ async function run(input: TsWorkerInput): Promise<void> {
 			ALL_TOOLS: evaluator.values.clone(input.toolMetadata),
 			text,
 			image,
+			audio,
 			content,
 			generatedImage,
 			notify: (value: unknown) =>
 				send({ kind: "notify", text: stringify(value) }),
-			yield_control: () => send({ kind: "yield" }),
 			exit: () => {
 				throw new Error("TS cell exited; earlier live mutations remain");
 			},
@@ -494,12 +501,15 @@ async function run(input: TsWorkerInput): Promise<void> {
 							checkpointPrelude.replaceAll("__values[", "__restoredValues["),
 						);
 				} catch (cause) {
-					failedRestoreBindings =
-						cause instanceof CheckpointRestoreError
-							? cause.bindings
-							: [...deferred];
-					restoreFailure = `TS checkpoint restoration failed: ${cause instanceof Error ? cause.message : String(cause)}. The cell body did not run and the saved checkpoint was preserved. Unpin the affected checkpoint binding or reset before retrying`;
-					throw new Error(restoreFailure);
+					const message = `TS checkpoint restoration failed: ${cause instanceof Error ? cause.message : String(cause)}. The cell body did not run and the saved checkpoint was preserved. Unpin the affected checkpoint binding or reset before retrying`;
+					if (!input.restore) {
+						failedRestoreBindings =
+							cause instanceof CheckpointRestoreError
+								? cause.bindings
+								: [...deferred];
+						restoreFailure = message;
+					}
+					throw new Error(message);
 				}
 			}
 			for (const binding of hookBindings) {
@@ -572,13 +582,17 @@ async function run(input: TsWorkerInput): Promise<void> {
 			);
 			if (serialize(capture.state).byteLength > input.maxStateBytes)
 				throw new Error(
-					"TS checkpoint exceeds the storage budget; retain less data or increase the heap budget",
+					"Notebook checkpoint exceeds the storage limit; release large bindings or retain less data before checkpointing",
 				);
+			const unreadableNames = new Set(unreadable.map(({ name }) => name));
 			send({
 				kind: "live-done",
 				...capture,
 				sourceStarted,
-				skipped: [...unreadable, ...capture.skipped],
+				skipped: [
+					...unreadable,
+					...capture.skipped.filter(({ name }) => !unreadableNames.has(name)),
+				],
 				...(error ? { error } : {}),
 			});
 		} catch (cause) {
@@ -611,10 +625,10 @@ async function run(input: TsWorkerInput): Promise<void> {
 		"ALL_TOOLS",
 		"text",
 		"image",
+		"audio",
 		"__tsContent",
 		"generatedImage",
 		"notify",
-		"yield_control",
 		"exit",
 		"store",
 		"load",
@@ -678,10 +692,10 @@ async function run(input: TsWorkerInput): Promise<void> {
 		input.toolMetadata,
 		text,
 		image,
+		audio,
 		content,
 		generatedImage,
 		(value: unknown) => send({ kind: "notify", text: stringify(value) }),
-		() => send({ kind: "yield" }),
 		() => {
 			throw new Error("TS cell exited without committing state");
 		},
@@ -713,7 +727,7 @@ async function run(input: TsWorkerInput): Promise<void> {
 	);
 	if (serialize(candidate).byteLength > input.maxStateBytes)
 		throw new Error(
-			"TS retained state exceeds the session storage budget; retain less data or increase the heap budget",
+			"Notebook retained state exceeds the storage limit; release large bindings or retain less data",
 		);
 	send({ kind: "done", state: candidate });
 }

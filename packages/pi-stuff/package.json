@@ -1,6 +1,6 @@
 {
   "name": "@howaboua/pi-stuff",
-  "version": "0.0.118",
+  "version": "0.0.126",
   "description": "all Howaboua Pi extensions and skills",
   "type": "module",
   "keywords": [
@@ -13,18 +13,19 @@
     "access": "public"
   },
   "dependencies": {
-    "@howaboua/pi-ask": "0.0.22",
-    "@howaboua/pi-better-skills-tool": "0.0.15",
+    "@howaboua/pi-ask": "0.0.25",
+    "@howaboua/pi-better-skills-tool": "0.0.18",
     "@howaboua/pi-cache-hit-predictor": "0.0.1",
-    "@howaboua/pi-gippity-control": "0.0.34",
-    "@howaboua/pi-github-watch": "0.0.9",
-    "@howaboua/pi-gpt-switcher": "0.1.7",
-    "@howaboua/pi-shepherdr": "1.0.4",
-    "@howaboua/pi-skill-chrome-cdp": "0.0.5",
-    "@howaboua/pi-skill-code": "0.0.4",
-    "@howaboua/pi-skill-foundations": "0.0.3",
-    "@howaboua/pi-skill-harness-and-agent-engineering": "0.0.8",
-    "@howaboua/pi-suggestions": "0.0.4",
+    "@howaboua/pi-github-watch": "0.0.12",
+    "@howaboua/pi-gpt-switcher": "0.1.9",
+    "@howaboua/pi-live-voice": "0.1.2",
+    "@howaboua/pi-reactions": "0.0.3",
+    "@howaboua/pi-shepherdr": "1.1.1",
+    "@howaboua/pi-skill-chrome-cdp": "0.0.6",
+    "@howaboua/pi-skill-code": "0.0.5",
+    "@howaboua/pi-skill-foundations": "0.0.5",
+    "@howaboua/pi-skill-harness-and-agent-engineering": "0.0.11",
+    "@howaboua/pi-suggestions": "0.0.5",
     "@howaboua/pi-unicode-charts": "0.1.6"
   },
   "files": [
@@ -46,12 +47,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/IgorWarzocha/howaboua-pi-stuff.git",
+    "url": "git+https://github.com/IgorWarzocha/howaboua-agent-stuff.git",
     "directory": "packages/pi-stuff"
   },
-  "homepage": "https://github.com/IgorWarzocha/howaboua-pi-stuff/tree/main/packages/pi-stuff#readme",
+  "homepage": "https://github.com/IgorWarzocha/howaboua-agent-stuff/tree/main/packages/pi-stuff#readme",
   "bugs": {
-    "url": "https://github.com/IgorWarzocha/howaboua-pi-stuff/issues"
+    "url": "https://github.com/IgorWarzocha/howaboua-agent-stuff/issues"
   },
   "scripts": {
     "prepack": "bun run ../../scripts/prepare-aggregate-package.mjs",
@@ -60,10 +61,10 @@
     "check": "bun run lint"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.5.0",
-    "@earendil-works/pi-tui": ">=1.5.0"
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
+    "@earendil-works/pi-tui": ">=1.10.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.0"
+    "@earendil-works/pi-coding-agent": "1.10.0"
   }
 }

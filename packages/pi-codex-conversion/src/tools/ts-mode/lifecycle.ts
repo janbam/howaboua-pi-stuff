@@ -3,7 +3,6 @@ import type {
 	NotebookControlRequest,
 	NotebookControlResult,
 } from "../code-mode/types.ts";
-import { globMatcher } from "./glob.ts";
 import {
 	bindingDependencies,
 	compactState,
@@ -59,7 +58,7 @@ export class TsStateLifecycle {
 		}
 		if (this.host.activeCells().length)
 			throw new Error(
-				"TS lifecycle changes require idle state; wait for or terminate active cells first. Status remains available.",
+				"Wait for or terminate active TS cells before changing state. Status remains available.",
 			);
 		// Reset and restart must also work when the live kernel is unavailable.
 		if (request.action === "reset") {
@@ -74,7 +73,7 @@ export class TsStateLifecycle {
 			await this.host.restart();
 			return {
 				message:
-					"TS restarted from its last durable checkpoint; live-only values and changes since that checkpoint cannot be restored",
+					"TS restarted from its last durable checkpoint. Live-only values and later changes lost.",
 				details: {},
 			};
 		}
@@ -140,7 +139,7 @@ export class TsStateLifecycle {
 				);
 				if (collisions.length)
 					throw new Error(
-						`TS profile ${request.name} conflicts with existing bindings: ${collisions.join(", ")}. Release or rename them before loading`,
+						`TS profile ${request.name} conflicts with: ${collisions.join(", ")}. Release or rename those bindings before loading.`,
 					);
 				next = {
 					...next,
@@ -157,7 +156,7 @@ export class TsStateLifecycle {
 					const skipped = capture.skipped.find((entry) => entry.name === name);
 					if (skipped)
 						throw new Error(
-							`Cannot pin live-only TS binding ${name}: ${skipped.reason}. It remains available in this session`,
+							`Cannot pin ${name}: ${skipped.reason}. It remains live in this session.`,
 						);
 					const binding = next.bindings[name];
 					if (!binding) throw new Error(`No TS binding ${name}`);
@@ -209,7 +208,7 @@ export class TsStateLifecycle {
 				for (const node of Object.values(next.nodes))
 					if (node.kind === "recipe" && removed.has(node.name))
 						throw new Error(
-							`Cannot release ${node.name}: a retained alias needs its function recipe. Release the alias too.`,
+							`Cannot release ${node.name}: a retained alias needs its function definition. Release the alias too.`,
 						);
 				for (const node of Object.values(next.nodes))
 					if (
@@ -231,10 +230,10 @@ export class TsStateLifecycle {
 		);
 		const releaseNotice =
 			request.action === "release" || request.action === "prune"
-				? `\nKernel rebuilt so released names are reusable${capture.skipped.length ? `; live-only bindings discarded: ${capture.skipped.map(({ name }) => name).join(", ")}` : ""}`
+				? `\nNotebook session rebuilt so released names are reusable${capture.skipped.length ? `; live-only bindings discarded: ${capture.skipped.map(({ name }) => name).join(", ")}` : ""}`
 				: "";
 		const adoptNotice = adopting
-			? "\nCandidate replaced the live kernel; previous live-only values and unsaved changes were discarded"
+			? "\nCandidate replaced the live notebook session. Previous live-only values and unsaved changes lost."
 			: "";
 		return {
 			message: `TS ${request.action} complete${skippedNotice}${releaseNotice}${adoptNotice}${notice ? `\n${notice}` : ""}`,
@@ -266,9 +265,9 @@ export class TsStateLifecycle {
 		const imports = state.imports.filter((specifier) =>
 			specifier.startsWith("npm:"),
 		);
-		const startupStatus = `TS state: ${Object.keys(state.bindings).length} bindings, ${state.pins.length} pinned${bindings.length ? `\n${bindings.map((binding) => `${binding.name}: ${binding.kind}${binding.pinned ? " [pinned]" : ""}${binding.hook ? ` [${binding.hook}]` : ""}`).join("\n")}` : ""}\nAvailable npm imports in TS: ${imports.length ? imports.join(", ") : "none"}. Ask before adding another, then use an exact-version npm: specifier`;
+		const startupStatus = `TS state: ${Object.keys(state.bindings).length} bindings, ${state.pins.length} pinned${bindings.length ? `\n${bindings.map((binding) => `${binding.name}: ${binding.kind}${binding.pinned ? " [pinned]" : ""}${binding.hook ? ` [${binding.hook}]` : ""}`).join("\n")}` : ""}\nnpm imports: ${imports.length ? imports.join(", ") : "none"}. Ask before adding another, then use an exact-version npm: specifier`;
 		return {
-			message: `${startupStatus}${query ? `\n${bindings.map((binding) => binding.declaration).join("\n")}` : ""}\n${this.host.activeCells().length} active cells. Live closures and handles remain usable until restart; durable capture reports skipped bindings. Tool and file effects are not rolled back.`,
+			message: `${startupStatus}${query ? `\n${bindings.map((binding) => binding.declaration).join("\n")}` : ""}\n${this.host.activeCells().length} active cells. Live closures and handles last until restart. Checkpoints report skipped bindings. Tool and file effects are not rolled back.`,
 			details: {
 				mode: "ts",
 				startupStatus,
@@ -277,12 +276,18 @@ export class TsStateLifecycle {
 				pinnedBindings: state.pins.length,
 				activeCells: this.host.activeCells(),
 				imports,
-				...(request.action === "diagnostics"
-					? { storage: this.host.storage().directory }
-					: {}),
 			},
 		};
 	}
+}
+
+function globMatcher(glob: string): (value: string) => boolean {
+	const escaped = glob
+		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+		.replace(/\*/g, ".*")
+		.replace(/\?/g, ".");
+	const expression = new RegExp(`^${escaped}$`, "i");
+	return (value) => expression.test(value);
 }
 
 export function formatSkipped(capture: PortableCapture): string {
@@ -294,7 +299,8 @@ export function formatSkipped(capture: PortableCapture): string {
 /** Enums have both value and type authority; retain them with type declarations for pinned values. */
 export function selectProjectPins(state: PortableState): PortableState {
 	const names = new Set(state.pins);
-	if (!names.size) return { ...state, roots: {}, nodes: {}, bindings: {} };
+	if (!names.size)
+		return { ...state, roots: {}, nodes: {}, bindings: {}, imports: [] };
 	for (const binding of Object.values(state.bindings))
 		if (binding.kind === "type" || binding.kind === "enum")
 			names.add(binding.name);

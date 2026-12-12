@@ -16,17 +16,17 @@ Recipients must report OSC 7501 status and reach the literal `idle` state. Core 
 
 ## Install
 
-On every machine hosting proactive agents, from this repository:
+On every machine hosting proactive agents, from the repository root:
 
 ```sh
 cd apps/herdr-proactive
 node scripts/install.mjs
-herdr-proactive serve
+~/.local/bin/herdr-proactive serve
 ```
 
 Keep the checkout and the installed Node executable at their current paths. The helper is source-linked. Make `~/.local/bin` available on Core's PATH. Run `serve` under your normal process supervisor if it should survive logout. Installation does not start it or modify login services.
 
-On the viewing desktop, with the same source available:
+On the viewing desktop, from the repository root with the same source available:
 
 ```sh
 node apps/herdr-proactive/src/cli.mjs install-mod
@@ -49,7 +49,7 @@ For sidebar access, add this block to a personal layout. Duplicate a shipped lay
 
 Use the target icon to check in now, the pause icon to stop messages or the settings icon to edit. Under **Automations**, the plus opens a separate editor for instructions and a schedule. Choose the check-in whose agent should receive it. Pausing that check-in also stops its automations.
 
-The sidebar follows the focused workspace and folds into a small popup in rail mode, like Voice and State. Activity and connection details have their own views. File paths appear only in Details or an editor's extra options. If a file changes while you edit, your draft is kept and you can review and combine the changes before saving.
+The sidebar follows the focused workspace and folds into a small popup in rail mode, like Voice. Activity and connection details have their own views. File paths appear only in Details or an editor's extra options. If a file changes while you edit, your draft is kept and you can review and combine the changes before saving.
 
 The panel refreshes after actions, on focus changes or when you click Refresh. It does not poll. The service continues listening and scheduling while the desktop is closed.
 

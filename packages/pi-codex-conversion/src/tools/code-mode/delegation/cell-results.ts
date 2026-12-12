@@ -2,13 +2,18 @@ import type {
 	RuntimeResponse,
 	OpaqueToolOutput,
 	RuntimeContentItem,
+	RuntimeNestedFailure,
+	RuntimeToolTrace,
 	ToolExecutionContext,
 } from "../types.ts";
+import { omitAudioUrls } from "../content-output.ts";
 import type { CodeModeTraceStore } from "../trace-store.ts";
 
 const MAX_NOTIFICATION_CHARS = 16_384;
 const MAX_NOTIFICATIONS_PER_CELL = 100;
 const MAX_OPAQUE_BYTES = 32 * 1024 * 1024;
+const MAX_FAILURE_GROUPS = 6;
+const MAX_FAILURE_MESSAGE_CHARS = 800;
 
 interface PendingOpaqueResults {
 	outputs: OpaqueToolOutput[];
@@ -18,6 +23,15 @@ interface PendingOpaqueResults {
 
 export class DelegateCellResults {
 	private readonly notifications = new Map<string, string[]>();
+	private readonly failures = new Map<
+		string,
+		{ groups: RuntimeNestedFailure[]; omitted: number }
+	>();
+	// Match occurrences to this delivery's summary without retaining dropped traces.
+	private readonly traceFailures = new WeakMap<
+		RuntimeToolTrace,
+		RuntimeNestedFailure
+	>();
 	private readonly opaqueResults = new Map<string, PendingOpaqueResults>();
 	private readonly originalExecCalls = new Map<string, string>();
 	// Continuation routing must survive bounded display traces.
@@ -45,6 +59,7 @@ export class DelegateCellResults {
 	}
 	delete(cellId: string): void {
 		this.notifications.delete(cellId);
+		this.failures.delete(cellId);
 		this.opaqueResults.delete(cellId);
 		this.originalExecCalls.delete(cellId);
 		this.execSessions.delete(cellId);
@@ -53,6 +68,7 @@ export class DelegateCellResults {
 	clear(): void {
 		this.originalExecCalls.clear();
 		this.notifications.clear();
+		this.failures.clear();
 		this.clearOpaqueResults();
 		this.execSessions.clear();
 		this.terminatingCells.clear();
@@ -86,7 +102,7 @@ export class DelegateCellResults {
 	): void {
 		if (!context) throw new Error("Code-mode notification cell is unavailable");
 		const notifications = this.notifications.get(cellId) ?? [];
-		const text = value.slice(0, MAX_NOTIFICATION_CHARS);
+		const text = omitAudioUrls(value).slice(0, MAX_NOTIFICATION_CHARS);
 		notifications.push(text);
 		if (notifications.length > MAX_NOTIFICATIONS_PER_CELL)
 			notifications.splice(
@@ -100,6 +116,33 @@ export class DelegateCellResults {
 		});
 	}
 
+	recordFailure(
+		cellId: string,
+		name: string,
+		cause: unknown,
+		trace?: RuntimeToolTrace,
+	): void {
+		const failure = this.failures.get(cellId) ?? { groups: [], omitted: 0 };
+		const message = omitAudioUrls(
+			cause instanceof Error ? cause.message : String(cause),
+		);
+		const error =
+			message.length > MAX_FAILURE_MESSAGE_CHARS
+				? `${message.slice(0, MAX_FAILURE_MESSAGE_CHARS / 2)}\n[Error truncated; check effects before retry]\n${message.slice(-MAX_FAILURE_MESSAGE_CHARS / 2)}`
+				: message || "Tool call failed";
+		let group = failure.groups.find(
+			(item) => item.name === name && item.error === error,
+		);
+		if (group) group.count++;
+		else if (failure.groups.length < MAX_FAILURE_GROUPS) {
+			group = { name, error, count: 1 };
+			failure.groups.push(group);
+		} else failure.omitted++;
+		if (group && trace?.status === "error")
+			this.traceFailures.set(trace, group);
+		this.failures.set(cellId, failure);
+	}
+
 	attach(
 		response: RuntimeResponse,
 		traces: CodeModeTraceStore,
@@ -109,6 +152,8 @@ export class DelegateCellResults {
 			this.originalExecCalls.delete(response.cellId);
 		const notifications = this.notifications.get(response.cellId) ?? [];
 		this.notifications.delete(response.cellId);
+		const failures = this.failures.get(response.cellId);
+		this.failures.delete(response.cellId);
 		const opaque = this.opaqueResults.get(response.cellId);
 		const opaqueOutputs = opaque?.outputs;
 		const opaqueImages = opaque?.images;
@@ -129,6 +174,12 @@ export class DelegateCellResults {
 			this.terminatingCells.has(response.cellId);
 		if (response.kind !== "yielded")
 			this.terminatingCells.delete(response.cellId);
+		for (const trace of traces.retained(response.cellId)) {
+			const group = this.traceFailures.get(trace);
+			if (!group) continue;
+			group.tracedCount = (group.tracedCount ?? 0) + 1;
+			this.traceFailures.delete(trace);
+		}
 		const withTraces = traces.attach(response);
 		return {
 			...withTraces,
@@ -136,6 +187,8 @@ export class DelegateCellResults {
 			...(opaqueOutputs?.length ? { opaqueOutputs } : {}),
 			...(terminate ? { terminate: true as const } : {}),
 			...(execSessionIds.length > 0 ? { execSessionIds } : {}),
+			...(failures?.groups.length ? { nestedFailures: failures.groups } : {}),
+			...(failures?.omitted ? { omittedNestedFailures: failures.omitted } : {}),
 			contentItems: [
 				...notifications.map((text) => ({ type: "input_text" as const, text })),
 				...response.contentItems,

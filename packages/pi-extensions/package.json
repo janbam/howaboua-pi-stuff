@@ -1,6 +1,6 @@
 {
   "name": "@howaboua/pi-extensions",
-  "version": "0.0.110",
+  "version": "0.0.118",
   "description": "all Howaboua Pi extensions",
   "type": "module",
   "keywords": [
@@ -13,14 +13,15 @@
     "access": "public"
   },
   "dependencies": {
-    "@howaboua/pi-ask": "0.0.22",
-    "@howaboua/pi-better-skills-tool": "0.0.15",
+    "@howaboua/pi-ask": "0.0.25",
+    "@howaboua/pi-better-skills-tool": "0.0.18",
     "@howaboua/pi-cache-hit-predictor": "0.0.1",
-    "@howaboua/pi-gippity-control": "0.0.34",
-    "@howaboua/pi-github-watch": "0.0.9",
-    "@howaboua/pi-gpt-switcher": "0.1.7",
-    "@howaboua/pi-shepherdr": "1.0.4",
-    "@howaboua/pi-suggestions": "0.0.4",
+    "@howaboua/pi-github-watch": "0.0.12",
+    "@howaboua/pi-gpt-switcher": "0.1.9",
+    "@howaboua/pi-live-voice": "0.1.2",
+    "@howaboua/pi-reactions": "0.0.3",
+    "@howaboua/pi-shepherdr": "1.1.1",
+    "@howaboua/pi-suggestions": "0.0.5",
     "@howaboua/pi-unicode-charts": "0.1.6"
   },
   "files": [
@@ -36,12 +37,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/IgorWarzocha/howaboua-pi-stuff.git",
+    "url": "git+https://github.com/IgorWarzocha/howaboua-agent-stuff.git",
     "directory": "packages/pi-extensions"
   },
-  "homepage": "https://github.com/IgorWarzocha/howaboua-pi-stuff/tree/main/packages/pi-extensions#readme",
+  "homepage": "https://github.com/IgorWarzocha/howaboua-agent-stuff/tree/main/packages/pi-extensions#readme",
   "bugs": {
-    "url": "https://github.com/IgorWarzocha/howaboua-pi-stuff/issues"
+    "url": "https://github.com/IgorWarzocha/howaboua-agent-stuff/issues"
   },
   "scripts": {
     "prepack": "bun run ../../scripts/prepare-aggregate-package.mjs",
@@ -50,10 +51,10 @@
     "check": "bun run lint"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.5.0",
-    "@earendil-works/pi-tui": ">=1.5.0"
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
+    "@earendil-works/pi-tui": ">=1.10.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.0"
+    "@earendil-works/pi-coding-agent": "1.10.0"
   }
 }

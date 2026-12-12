@@ -1,5 +1,50 @@
 # @howaboua/pi-skills
 
+## 0.0.30
+
+- Bundled updates:
+
+  - **@howaboua/pi-skill-chrome-cdp**:
+
+    - Shortened the `chrome-cdp` trigger description, removed its title preamble, and moved the full CLI command catalog into `references/commands.md` to reduce startup load.
+
+  - **@howaboua/pi-skill-foundations**:
+
+    - Updated `skill-creator` to start skills small, grow only when real use exposes missed gotchas, push deep catalogs into `references/`, and rewrite cohesively rather than treating skills like logs.
+
+  - **@howaboua/pi-skill-harness-and-agent-engineering**:
+
+    - Added cache-miss classification guidance in `prompt-caching` to catch mid-session misses that recover on the next turn and properly separate warranted cold starts from avoidable prefix breaks.
+    - Split deep checklists in `harness-checklist` and retrospective multi-session workflows in `agent-session-diagnostics` into `references/`, and removed private tool references from `agent-session-diagnostics`.
+    - Tightened `agent-tool-design` to remove repeated rules while keeping all tool-boundary checks intact.
+
+## 0.0.29
+
+- Bundled updates:
+
+  - **@howaboua/pi-skill-harness-and-agent-engineering**: Agent Tool Design, Prompt Caching, and Harness Checklist now recommend `{}` for deferred tool discovery.
+
+## 0.0.28
+
+- Bundled updates:
+
+  - **@howaboua/pi-skill-code**:
+
+    - Narrowed skill activation: `code-review` applies to reviewing changes, and `codebase-hygiene` applies to changing maintained code.
+    - Updated guidance for focused review, dependency changes, read-only reference checkouts and disposable scratchpads.
+
+  - **@howaboua/pi-skill-foundations**:
+
+    - Added `writing` for prose and interface copy, including telegraphic style, and `non-code-review` for documents, plans and designs.
+    - Narrowed `communication` to conversation, investigation reports and teaching.
+    - Updated `agents-md` and `skill-creator` to add guidance only where it changes behaviour.
+
+  - **@howaboua/pi-skill-harness-and-agent-engineering**:
+
+    - Updated session diagnosis and prompt-cache guidance to verify the live session, trace the first cache miss, and distinguish cache hits from continuation and prewarm.
+    - Updated extension design guidance on when to add tools and how to measure startup cost without sacrificing task success.
+    - Tool design now requires signalling failures through the host's error mechanism.
+
 ## 0.0.27
 
 - Include bundled package updates:

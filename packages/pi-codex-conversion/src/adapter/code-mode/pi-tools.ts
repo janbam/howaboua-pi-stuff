@@ -6,6 +6,7 @@ import type {
 import { compile } from "@earendil-works/pi-schema";
 import { missingMcpToolMessage } from "../../tools/code-mode/mcp-tool-recovery.ts";
 import type { ProgrammaticCodeModeToolDefinition } from "../../tools/code-mode/types.ts";
+import { nestedAudioContent } from "./nested-tool-adapter.ts";
 import { ALL_CODEX_ADAPTER_TOOL_NAMES } from "../activation/runtime-plan.ts";
 
 /** Pi owns callable admission; explicit integrations reserve their native names. */
@@ -30,6 +31,7 @@ export function createPiCodeModeBridge(pi: ExtensionAPI): {
 				.filter(
 					(tool) =>
 						tool.name !== "codemode" &&
+						!additionallyHidden.includes(tool.name) &&
 						!ALL_CODEX_ADAPTER_TOOL_NAMES.includes(tool.name) &&
 						registered.get(tool.name)?.sourceInfo?.path !==
 							"builtin:tool-search",
@@ -49,7 +51,8 @@ export function createPiCodeModeBridge(pi: ExtensionAPI): {
 						promptGuidelines: metadata?.promptGuidelines,
 						kind: "function",
 						deferLoading: true,
-						discoverWhenDeferred: true,
+						discoverWhenDeferred:
+							!mcp || loadout.getExposure(tool.name) === "direct",
 						...(mcp ? { discovery: "server" as const } : {}),
 						executionPipeline: "pi",
 						propagateTermination: true,
@@ -100,10 +103,15 @@ export function createPiCodeModeBridge(pi: ExtensionAPI): {
 							if (
 								(mcp || tool.outputSchema) &&
 								result.structuredContent !== undefined
-							)
+							) {
+								if (outcome.isError)
+									context.reportNestedFailure?.(text || `${tool.name} failed`);
 								return result.structuredContent;
+							}
 							if (outcome.isError)
 								throw new Error(text || `Tool ${tool.name} failed`);
+							const audioResult = nestedAudioContent(result);
+							if (audioResult) return audioResult;
 							return result.content.some((block) => block.type !== "text")
 								? { content: result.content }
 								: text;

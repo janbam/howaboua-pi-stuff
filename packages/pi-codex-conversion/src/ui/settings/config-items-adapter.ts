@@ -1,87 +1,61 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
-import {
-	type CodexConversionConfig,
-	normalizeProviderList,
-} from "../../adapter/activation/config.ts";
-import { getCodexAppendSystemPromptPath } from "../../prompt/append-system-prompt.ts";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { CodexConversionConfig } from "../../adapter/activation/config.ts";
 import { editorCommand } from "./config-editor.ts";
 import {
-	type ConfigSetting,
-	setting,
-	TextSettingSubmenu,
-	toggle,
-} from "./config-items-shared.ts";
+	getModelScopeOverride,
+	normalizeModelScopeMode,
+	withModelScopeOverride,
+} from "../../adapter/activation/model-scope.ts";
+import { type ConfigSetting, setting } from "./config-items-shared.ts";
 
 export function buildAdapterSettings(
 	config: CodexConversionConfig,
-	theme: Theme,
-	adapterEnabled = true,
+	model: ExtensionContext["model"],
 ): ConfigSetting[] {
 	return [
-		{
-			item: {
-				id: "adapterEnabled",
-				label: "Adapter enabled",
-				currentValue: adapterEnabled ? "on" : "off",
-				values: ["off", "on"],
-				description:
-					"Session-only. Off leaves voice and /codex available, but disables prompt and request conversion plus every adapter tool, including standalone extras.",
-			},
-			action: "adapter-enabled",
-		},
 		setting(
 			{
-				id: "allProviders",
+				id: "modelScope",
 				description:
-					"Codex + Extra tools gives Codex and Responses-compatible Additional providers the full adapter, and other Additional providers only enabled standalone tools. Extra tools never replace the prompt.",
-				label: "Provider scope",
-				currentValue: formatAllProvidersMode(config.scope.allProviders),
-				values: [
-					"Codex and configured",
-					"Codex + Extra tools",
-					"all providers",
-					"extra tools only",
-				],
+					"Choose which models use Codex tools and prompts. Automatic covers Codex and GPT models.",
+				label: "Model scope",
+				currentValue: MODEL_SCOPE_LABELS[config.scope.mode],
+				values: Object.values(MODEL_SCOPE_LABELS),
 			},
 			(value, current) => ({
 				...current,
 				scope: {
 					...current.scope,
-					allProviders: parseAllProvidersMode(value),
+					mode:
+						normalizeModelScopeMode(
+							Object.entries(MODEL_SCOPE_LABELS).find(
+								([, label]) => label === value,
+							)?.[0],
+						) ?? current.scope.mode,
 				},
 			}),
 		),
+		...(model ? [currentModelSetting(config, model)] : []),
 		setting(
 			{
-				id: "additionalProviders",
+				id: "appendSystemPromptFile",
+				label: "Append CODEX_APPEND_SYSTEM.md",
 				description:
-					"Provider IDs that receive the full adapter when Responses-compatible, or standalone extras under Codex + Extra tools when using another API.",
-				label: "Additional providers",
-				currentValue: config.scope.additionalProviders.join(", "),
-				submenu: (currentValue, done) =>
-					new TextSettingSubmenu(
-						"Additional providers",
-						"Comma-separated provider ids controlled by Provider scope.",
-						currentValue,
-						(value) => done(normalizeCodexProviderText(value)),
-						() => done(),
-						theme,
-					),
+					"Include the optional Codex prompt appendix from Pi's agent directory.",
+				currentValue: config.prompt.appendSystemPromptFile ? "on" : "off",
+				values: ["off", "on"],
 			},
 			(value, current) => ({
 				...current,
-				scope: {
-					...current.scope,
-					additionalProviders: normalizeProviderList(value.split(",")),
-				},
+				prompt: { ...current.prompt, appendSystemPromptFile: value === "on" },
 			}),
 		),
 		setting(
 			{
 				id: "heavySystemPromptOverwrite",
 				description:
-					"Replace Pi’s default instructions with compact guidance. Keeps instructions from other extensions.",
-				label: "Heavy system prompt overwrite",
+					"Replace Pi's default system instructions with shorter Codex guidance. Keeps instructions from other extensions.",
+				label: "Compact system prompt",
 				currentValue: config.prompt.heavySystemPromptOverwrite ? "on" : "off",
 				values: ["off", "on"],
 			},
@@ -93,25 +67,12 @@ export function buildAdapterSettings(
 				},
 			}),
 		),
-		toggle(
-			"appendSystemPromptFile",
-			"Append CODEX_APPEND_SYSTEM.md",
-			config.prompt.appendSystemPromptFile,
-			(enabled, current) => ({
-				...current,
-				prompt: {
-					...current.prompt,
-					appendSystemPromptFile: enabled,
-				},
-			}),
-			`Append ${getCodexAppendSystemPromptPath()} after the converted system prompt when the file exists.`,
-		),
 		setting(
 			{
 				id: "currentTimeReminderMinutes",
 				label: "Current time reminders",
 				description:
-					"Include UTC time on the first inference and at the chosen interval. Never starts a turn.",
+					"Add periodic UTC time stamps during active work. Never starts a turn on its own.",
 				currentValue:
 					config.prompt.currentTimeReminderMinutes === 0
 						? "off"
@@ -131,36 +92,49 @@ export function buildAdapterSettings(
 			item: {
 				id: "editConfig",
 				description:
-					"Open the selected scope's config file in your editor for settings not exposed here.",
+					"Open this scope's config file in your editor for advanced settings.",
 				label: "Edit config",
-				currentValue: editorCommand()
-					? "Opens in default editor (please /reload)"
-					: "Set $EDITOR",
-				values: editorCommand() ? ["Open"] : ["Unavailable"],
+				currentValue: editorCommand() ? "Open" : "Set $EDITOR",
+				values: editorCommand() ? ["Open"] : [],
 			},
 			action: "edit-config",
 		},
 	];
 }
 
-function formatAllProvidersMode(
-	value: CodexConversionConfig["scope"]["allProviders"],
-): string {
-	if (value === "on") return "all providers";
-	if (value === "extras") return "extra tools only";
-	if (value === "codex-plus-extras") return "Codex + Extra tools";
-	return "Codex and configured";
-}
+export const MODEL_SCOPE_LABELS = {
+	automatic: "Automatic (Codex and GPT)",
+	all: "All providers",
+	selected: "Selected models",
+	"codex-plus-extras": "Codex + Extra tools",
+	extras: "Extra tools only",
+} as const;
 
-function parseAllProvidersMode(
-	value: string,
-): CodexConversionConfig["scope"]["allProviders"] {
-	if (value === "all providers") return "on";
-	if (value === "extra tools only") return "extras";
-	if (value === "Codex + Extra tools") return "codex-plus-extras";
-	return "off";
-}
-
-function normalizeCodexProviderText(value: string): string {
-	return normalizeProviderList(value.split(",")).join(", ");
+function currentModelSetting(
+	config: CodexConversionConfig,
+	{ provider, id }: NonNullable<ExtensionContext["model"]>,
+): ConfigSetting {
+	const model = { provider, id };
+	const override = getModelScopeOverride(config.scope.modelOverrides, model);
+	return setting(
+		{
+			id: "currentModelScope",
+			label: "Current model",
+			description: `Override model scope for ${provider}/${id}. Default follows model scope.`,
+			currentValue:
+				override === true ? "On" : override === false ? "Off" : "Default",
+			values: ["Default", "On", "Off"],
+		},
+		(value, current) => ({
+			...current,
+			scope: {
+				...current.scope,
+				modelOverrides: withModelScopeOverride(
+					current.scope.modelOverrides,
+					model,
+					value === "Default" ? null : value === "On",
+				),
+			},
+		}),
+	);
 }

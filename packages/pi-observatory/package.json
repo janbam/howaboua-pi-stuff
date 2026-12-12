@@ -6,7 +6,7 @@
   "description": "Local, SQLite-backed Pi session failure explorer",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/IgorWarzocha/howaboua-pi-stuff.git",
+    "url": "git+https://github.com/IgorWarzocha/howaboua-agent-stuff.git",
     "directory": "packages/pi-observatory"
   },
   "files": [
@@ -45,8 +45,8 @@
     "shell-quote": "1.12.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.5.0",
-    "@earendil-works/pi-tui": ">=1.3.0"
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
+    "@earendil-works/pi-tui": ">=1.10.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "9.6.0"

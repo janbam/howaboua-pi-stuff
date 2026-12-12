@@ -1,19 +1,19 @@
+import { addAbortListener } from "node:events";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { CORE_REQUIRED, CoreConnection } from "../core/backend.js";
-import { CoreClient } from "../core/client.js";
-import { type CoreMachine, coreMachines } from "../core/machines.js";
+import type { CoreMachine } from "../core/machines.js";
 import { AgentMonitor } from "../monitor.js";
+import { compactMonitoredAgent } from "../monitor-record.js";
 import type {
 	MachineStatus,
 	MonitoredAgent,
 	ScopedMonitoredAgent,
 } from "../types.js";
 import { renderAgentWidget } from "../widget.js";
-import { reloadCoreCatalog } from "./catalog.js";
-import { connectMachine } from "./connection.js";
+import { attachRemoteMachine } from "./connection.js";
 import {
 	connectedMachine,
 	listAgents,
@@ -26,10 +26,12 @@ import {
 	LOCAL_MACHINE,
 	type MachineRuntime,
 	type MachineSnapshot,
+	reloadCoreCatalog,
+	resolveMachine,
 } from "./machine.js";
 import { createMachineMonitor } from "./monitor.js";
 import { groupSaved, MONITOR_STATE_TYPE, savedAgents } from "./persistence.js";
-import { connectMachines } from "./reconnect.js";
+import { connectMachines, PI_RECONNECT_HINT } from "./reconnect.js";
 import { FleetSetup } from "./setup.js";
 
 export type { ConnectedMachine, MachineSnapshot } from "./machine.js";
@@ -82,10 +84,12 @@ export class AgentFleet {
 	private readonly runtimes = new Map<string, MachineRuntime>();
 	private localCoreId: string | undefined;
 	private lastPersistedState: string | undefined;
+	private persistTimer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(pi: ExtensionAPI) {
 		this.pi = pi;
 		pi.on("session_tree", () => {
+			this.clearPersistTimer();
 			this.lastPersistedState = undefined;
 		});
 	}
@@ -94,11 +98,20 @@ export class AgentFleet {
 		this.deactivate();
 		const generation = this.generation;
 		this.context = ctx;
-		const identityClient = new CoreConnection();
+		const localClient = new CoreConnection();
 		let identity: Awaited<ReturnType<CoreConnection["coreIdentity"]>>;
+		let coreCatalog: CoreMachine[];
 		try {
-			identity = await identityClient.coreIdentity();
+			identity = await localClient.coreIdentity();
+			if (!this.isCurrent(generation, ctx)) {
+				localClient.close();
+				return;
+			}
+			coreCatalog = (await localClient.machines()).filter(
+				(machine) => machine.id !== identity.id,
+			);
 		} catch (error) {
+			localClient.close();
 			const reason =
 				error instanceof Error &&
 				"code" in error &&
@@ -106,17 +119,18 @@ export class AgentFleet {
 					? "Core is unreachable"
 					: errorMessage(error);
 			throw new Error(
-				`Shepherdr could not connect to Core: ${reason}. Start or reconnect Core, then open /herdr → Status to retry.`,
+				`Shepherdr could not connect to Core: ${reason}. Start Core if needed. ${PI_RECONNECT_HINT}`,
 				{ cause: error },
 			);
-		} finally {
-			identityClient.close();
 		}
-		if (!this.isCurrent(generation, ctx)) return;
+		if (!this.isCurrent(generation, ctx)) {
+			localClient.close();
+			return;
+		}
 		this.localCoreId = identity.id;
-		const grouped = groupSaved(savedAgents(ctx, this.localCoreId));
-		const coreCatalog = await this.coreCatalog();
-		if (!this.isCurrent(generation, ctx)) return;
+		const saved = savedAgents(ctx, this.localCoreId);
+		this.lastPersistedState = saved.serialized;
+		const grouped = groupSaved(saved.agents);
 		const known = new Set([
 			LOCAL_MACHINE,
 			...coreCatalog.map((machine) => machine.id),
@@ -148,11 +162,6 @@ export class AgentFleet {
 				status: "connecting",
 			});
 
-		const localClient = new CoreConnection();
-		if (!this.isCurrent(generation, ctx)) {
-			localClient.close();
-			return;
-		}
 		const localMonitor = this.createMonitor(
 			LOCAL_MACHINE,
 			localRuntime,
@@ -175,10 +184,11 @@ export class AgentFleet {
 		this.changed();
 
 		for (const machine of coreCatalog)
-			void this.connectMachine(machine.id, generation, true);
+			void this.connectMachine(machine.id, generation);
 	}
 
 	deactivate(activationFailure?: Error): void {
+		if (this.persistTimer) this.flushPersist();
 		this.generation += 1;
 		this.activationFailure = activationFailure;
 		this.localCoreId = undefined;
@@ -203,7 +213,7 @@ export class AgentFleet {
 		return (
 			this.activationFailure ??
 			new Error(
-				"Agent operations are unavailable; open /herdr → Status to reconnect Core. Help and current-session command discovery remain available.",
+				`Agent operations are unavailable. ${PI_RECONNECT_HINT} Call agents with {} to list actions or { commands: true } to list this session's slash commands.`,
 			)
 		);
 	}
@@ -215,7 +225,7 @@ export class AgentFleet {
 		const catalog = await this.coreCatalog();
 		if (!this.isCurrent(generation, ctx)) return;
 		reloadCoreCatalog(this.runtimes, catalog, (id) => {
-			void this.connectMachine(id, generation, true);
+			void this.connectMachine(id, generation);
 		});
 		this.changed();
 	}
@@ -233,6 +243,38 @@ export class AgentFleet {
 		if (!this.localCoreId)
 			throw new Error("Core is unavailable; reconnect before sharing context");
 		return this.localCoreId;
+	}
+	async prepareSelectedMachine(
+		machine: string | undefined,
+		signal: AbortSignal,
+	): Promise<string | undefined> {
+		signal.throwIfAborted();
+		if (machine === undefined) return;
+		const ctx = this.context;
+		if (!ctx) throw this.inactiveError();
+		const name = resolveMachine(this.runtimes, machine);
+		const runtime = this.runtimes.get(name);
+		if (!runtime || runtime.local || runtime.status === "connected")
+			return name;
+		const generation = this.generation;
+		const sessionId = ctx.sessionManager.getSessionId();
+		const attempt = this.connectMachine(name, generation);
+		// Cancelling one caller must not cancel a shared attachment.
+		const { promise: aborted, reject } = Promise.withResolvers<never>();
+		const listener = addAbortListener(signal, () => reject(signal.reason));
+		try {
+			await Promise.race([attempt, aborted]);
+		} finally {
+			listener[Symbol.dispose]();
+		}
+		signal.throwIfAborted();
+		if (
+			!this.isCurrent(generation, ctx) ||
+			ctx.sessionManager.getSessionId() !== sessionId ||
+			this.runtimes.get(name) !== runtime
+		)
+			throw new Error("Session or machine changed; retry the agent action");
+		return name;
 	}
 	connected(machine?: string): ConnectedMachine {
 		const ctx = this.context;
@@ -278,7 +320,7 @@ export class AgentFleet {
 			this.runtimes,
 			machine,
 			(name, runtime) => this.retrySetup(name, runtime),
-			(name) => this.connectMachine(name, this.generation, false),
+			(name) => this.connectMachine(name, this.generation, true),
 		);
 	}
 	private createMonitor(
@@ -287,7 +329,8 @@ export class AgentFleet {
 		client: CoreConnection,
 	): AgentMonitor {
 		return createMachineMonitor(machine, runtime, client, this.pi, {
-			isAttached: () => this.runtimes.get(machine) === runtime,
+			isAttached: () =>
+				this.runtimes.get(machine) === runtime && runtime.client === client,
 			context: () => this.context,
 			changed: () => this.changed(),
 			refresh: () => this.refresh(),
@@ -305,7 +348,10 @@ export class AgentFleet {
 			runtime,
 			client,
 			ctx,
-			() => this.context === ctx && this.runtimes.get(name) === runtime,
+			() =>
+				this.context === ctx &&
+				this.runtimes.get(name) === runtime &&
+				runtime.client === client,
 		);
 	}
 	private async retrySetup(
@@ -320,26 +366,42 @@ export class AgentFleet {
 			ctx,
 			() => ctx !== undefined && this.isCurrent(generation, ctx),
 			() => this.runtimes.get(name) === runtime,
-			() => this.context === ctx && this.runtimes.get(name) === runtime,
 		);
 	}
 	private async connectMachine(
 		name: string,
 		generation: number,
-		initial: boolean,
+		notifyConnected = false,
 	): Promise<void> {
 		const runtime = this.runtimes.get(name);
 		const ctx = this.context;
 		if (!runtime || !ctx) return;
-		return connectMachine(this.runtimes, name, runtime, ctx, initial, {
-			isCurrent: () => this.isCurrent(generation, ctx),
-			refresh: () => this.refresh(),
-			createMonitor: (client) => this.createMonitor(name, runtime, client),
-			needsContextRelay: () => this.needsContextRelay(ctx, name),
-			prepareContextRelay: (client) =>
-				this.prepareContextRelay(name, runtime, client, ctx),
-			disconnected: (reason) => this.disconnected(name, runtime, reason),
-		});
+		if (runtime.connectionAttempt) return runtime.connectionAttempt;
+		const attempt = Promise.resolve()
+			.then(() =>
+				attachRemoteMachine(
+					this.runtimes,
+					name,
+					runtime,
+					ctx,
+					notifyConnected,
+					{
+						isCurrent: () => this.isCurrent(generation, ctx),
+						refresh: () => this.refresh(),
+						createMonitor: (client) =>
+							this.createMonitor(name, runtime, client),
+						needsContextRelay: () => this.needsContextRelay(ctx, name),
+						prepareContextRelay: (client) =>
+							this.prepareContextRelay(name, runtime, client, ctx),
+						disconnected: (reason) => this.disconnected(name, runtime, reason),
+					},
+				),
+			)
+			.finally(() => {
+				delete runtime.connectionAttempt;
+			});
+		runtime.connectionAttempt = attempt;
+		return attempt;
 	}
 
 	private disconnected(
@@ -357,18 +419,25 @@ export class AgentFleet {
 		delete runtime.contextRelayError;
 		delete runtime.monitoringIssue;
 		runtime.status = "unavailable";
-		delete runtime.attempting;
+		delete runtime.retryingSetup;
 		runtime.reason = reason;
 		this.changed();
 		this.context?.ui.notify(
-			`Shepherdr unavailable on ${name}: ${reason}\nOpen /herdr → Status to reconnect`,
+			`Shepherdr unavailable on ${runtime.coreMachine?.name ?? name}: ${reason}\n${PI_RECONNECT_HINT}`,
 			"warning",
 		);
 	}
 
-	private changed(): void {
+	private clearPersistTimer(): void {
+		if (!this.persistTimer) return;
+		clearTimeout(this.persistTimer);
+		this.persistTimer = undefined;
+	}
+
+	private flushPersist(): void {
+		this.clearPersistTimer();
 		if (!this.context) return;
-		const agents = this.persistedAgents();
+		const agents = this.persistedAgents().map(compactMonitoredAgent);
 		const data = {
 			version: 2,
 			agents,
@@ -379,15 +448,26 @@ export class AgentFleet {
 			this.pi.appendEntry(MONITOR_STATE_TYPE, data);
 			this.lastPersistedState = serialized;
 		}
+	}
+
+	private changed(): void {
+		if (!this.context) return;
 		this.refresh();
+		if (!this.persistTimer) {
+			this.persistTimer = setTimeout(() => this.flushPersist(), 50);
+			this.persistTimer.unref();
+		}
 	}
 	private async coreCatalog(): Promise<CoreMachine[]> {
-		const socket = process.env["HC_TERMINAL_SOCKET"];
-		if (!socket)
-			throw new Error("Run Pi inside a Core terminal to connect Shepherdr");
-		const client = new CoreClient(socket);
+		const localClient = this.runtimes.get(LOCAL_MACHINE)?.client;
+		if (localClient) {
+			return (await localClient.machines()).filter(
+				(machine) => machine.id !== this.localCoreId,
+			);
+		}
+		const client = new CoreConnection();
 		try {
-			return (await coreMachines(client)).filter(
+			return (await client.machines()).filter(
 				(machine) => machine.id !== this.localCoreId,
 			);
 		} finally {

@@ -20,6 +20,7 @@
     "version-packages": "bun run changeset:aggregates && changeset version && bun run changelog:polish && bun run aggregate:sync && bun run changelog:sync && bun install --lockfile-only --ignore-scripts",
     "release": "node scripts/release.mjs",
     "check:changed": "bun run scripts/check-changed.mjs",
+    "check:all": "bun run --cwd packages/pi-codex-conversion verify:codex-tool-binaries && node packages/pi-live-voice/scripts/plan-grok-audio-binaries.mjs --check && bun run scripts/check-changed.mjs --all",
     "refactor:compare": "node scripts/refactor-compare.mjs",
     "pi:link-checkout": "node scripts/link-pi-checkout.mjs",
     "pi:sdk:sync": "node scripts/pi-sdk-policy.mjs --write",
@@ -36,7 +37,8 @@
     "format": "oxfmt --write '**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,json,jsonc,json5,css}'",
     "format:check:root": "oxfmt --check '**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,json,jsonc,json5,css}' '!packages/**' '!mcp/**'",
     "lint": "bun run lint:root && bun run scripts/workspaces.mjs lint",
-    "lint:root": "node scripts/pi-sdk-policy.mjs && bun run format:check:root && oxlint --type-aware . --ignore-pattern 'packages/**' --ignore-pattern 'mcp/**'"
+    "herdr:sync": "node scripts/sync-herdr-mcp.mjs --write",
+    "lint:root": "node scripts/pi-sdk-policy.mjs && node scripts/sync-herdr-mcp.mjs && bun run format:check:root && oxlint --type-aware . --ignore-pattern 'packages/**' --ignore-pattern 'mcp/**'"
   },
   "devDependencies": {
     "@changesets/changelog-github": "1.0.1",

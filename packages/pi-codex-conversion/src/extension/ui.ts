@@ -24,6 +24,7 @@ import {
 	BACKGROUND_BASH_WIDGET_ID,
 	registerBackgroundBashWidgetShortcuts,
 	renderBackgroundBashWidget,
+	resetBackgroundBashWidgetCache,
 } from "../ui/background-bash-widget.ts";
 import type { CodexExtensionRuntime } from "./runtime.ts";
 
@@ -51,6 +52,7 @@ export function registerCodexUi(
 	};
 	const clearBackgroundWidget = () => {
 		cancelScheduledBackgroundRender();
+		resetBackgroundBashWidgetCache(runtime.backgroundWidget);
 		runtime.backgroundWidget.ctx?.ui.setWidget(
 			BACKGROUND_BASH_WIDGET_ID,
 			undefined,
@@ -58,11 +60,15 @@ export function registerCodexUi(
 	};
 	const invalidateBackgroundWidget = () => {
 		cancelScheduledBackgroundRender();
+		resetBackgroundBashWidgetCache(runtime.backgroundWidget);
 		const ctx = runtime.backgroundWidget.ctx;
 		runtime.backgroundWidget.ctx = undefined;
 		ctx?.ui.setWidget(BACKGROUND_BASH_WIDGET_ID, undefined);
 	};
-	const renderBackgroundWidget = (generation = backgroundWidgetGeneration) => {
+	const renderBackgroundWidget = (
+		generation = backgroundWidgetGeneration,
+		outputOnly = false,
+	) => {
 		if (generation !== backgroundWidgetGeneration) return;
 		const ctx = runtime.backgroundWidget.ctx;
 		if (!ctx) return;
@@ -75,6 +81,7 @@ export function registerCodexUi(
 			runtime.backgroundWidget,
 			runtime.sessions,
 			backgroundShellShortcuts,
+			outputOnly ? { outputOnly: true } : undefined,
 		);
 	};
 
@@ -137,7 +144,7 @@ export function registerCodexUi(
 			);
 		},
 	);
-	for (const customType of Object.values(BINDING_STATUS_TYPES))
+	for (const customType of new Set(Object.values(BINDING_STATUS_TYPES)))
 		pi.registerEntryRenderer(
 			customType,
 			(entry, { expanded, keyHint }, theme) => {
@@ -159,7 +166,7 @@ export function registerCodexUi(
 			const generation = backgroundWidgetGeneration;
 			renderTimer = setTimeout(() => {
 				renderTimer = undefined;
-				renderBackgroundWidget(generation);
+				renderBackgroundWidget(generation, true);
 			}, 250);
 			return;
 		}

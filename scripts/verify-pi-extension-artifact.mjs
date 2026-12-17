@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from "node:crypto";
 import {
 	cpSync,
 	existsSync,
@@ -6,25 +7,67 @@ import {
 	mkdirSync,
 	readFileSync,
 	readdirSync,
+	renameSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
+import { buildPiExtension } from "./build-pi-extension.mjs";
 import { listWorkspaceDirs } from "./workspace-dirs.mjs";
 
-const args = process.argv.slice(2);
-const noBuild = args.includes("--no-build");
-const noPack = args.includes("--no-pack");
-const packageArgs = args.filter((arg) => !arg.startsWith("--"));
+const USAGE =
+	"Usage: node scripts/verify-pi-extension-artifact.mjs [--no-build] [--no-pack] [--no-check] [--artifact-cache <dir>] <package-dir>...";
+
+const rawArgs = process.argv.slice(2);
+let noBuild = false;
+let noPack = false;
+let noCheck = false;
+let artifactCacheArg;
+const packageArgs = [];
+
+for (let i = 0; i < rawArgs.length; i++) {
+	const arg = rawArgs[i];
+	if (arg === "--no-build") {
+		noBuild = true;
+	} else if (arg === "--no-pack") {
+		noPack = true;
+	} else if (arg === "--no-check") {
+		noCheck = true;
+	} else if (arg === "--artifact-cache") {
+		const value = rawArgs[++i];
+		if (!value || value.startsWith("--")) {
+			console.error("Missing directory argument for --artifact-cache");
+			console.error(USAGE);
+			process.exit(1);
+		}
+		artifactCacheArg = value;
+	} else if (arg.startsWith("--artifact-cache=")) {
+		const value = arg.slice("--artifact-cache=".length);
+		if (!value) {
+			console.error("Missing directory argument for --artifact-cache");
+			console.error(USAGE);
+			process.exit(1);
+		}
+		artifactCacheArg = value;
+	} else if (arg.startsWith("--")) {
+		console.error(`Unknown option: ${arg}`);
+		console.error(USAGE);
+		process.exit(1);
+	} else {
+		packageArgs.push(arg);
+	}
+}
+
 if (packageArgs.length === 0) {
-	console.error(
-		"Usage: node scripts/verify-pi-extension-artifact.mjs [--no-build] [--no-pack] <package-dir>...",
-	);
+	console.error(USAGE);
 	process.exit(1);
 }
+
+const artifactCacheDir = artifactCacheArg ? resolve(artifactCacheArg) : null;
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const workspacePackages = new Map(
@@ -56,7 +99,10 @@ function run(command, commandArgs, options = {}) {
 			if (result.stdout) process.stdout.write(result.stdout);
 			if (result.stderr) process.stderr.write(result.stderr);
 		}
-		process.exit(result.status ?? 1);
+		throw (
+			result.error ??
+			new Error(`${command} failed: ${result.signal ?? result.status}`)
+		);
 	}
 	return result.stdout ?? "";
 }
@@ -181,13 +227,12 @@ function verifyLoaderImports(packageRoot) {
 		}
 	}
 	if (failures.length === 0) return;
-	console.error("Pi extension artifact violates its loader module boundary:");
 	for (const failure of failures) {
 		console.error(
 			`  ${failure.path}: ${failure.specifier}${failure.reason ? ` (${failure.reason})` : ""}`,
 		);
 	}
-	process.exit(1);
+	throw new Error("Pi extension artifact violates its loader module boundary");
 }
 
 function runtimeModuleFiles(packageRoot) {
@@ -235,19 +280,153 @@ function packPackage(packageRoot, tempRoot) {
 	return join(unpacked, "package");
 }
 
-function copyPackage(packageRoot, tempRoot) {
-	const unpacked = join(tempRoot, "package");
-	mkdirSync(unpacked);
-	cpSync(join(packageRoot, "dist"), join(unpacked, "dist"), {
-		recursive: true,
-	});
-	cpSync(join(packageRoot, "package.json"), join(unpacked, "package.json"));
-	const vendor = join(packageRoot, "vendor");
-	if (existsSync(vendor))
-		cpSync(vendor, join(unpacked, "vendor"), { recursive: true });
-	const changelog = join(packageRoot, "CHANGELOG.md");
-	if (existsSync(changelog)) cpSync(changelog, join(unpacked, "CHANGELOG.md"));
-	return unpacked;
+function errorCode(error) {
+	return error && typeof error === "object" && "code" in error
+		? error.code
+		: undefined;
+}
+
+function isPidAlive(pid) {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return errorCode(error) === "EPERM";
+	}
+}
+
+function sanitizePackageName(name) {
+	const normalized = name.startsWith("@")
+		? `scope-${name.slice(1).replaceAll("/", "__")}`
+		: `pkg-${name.replaceAll("/", "__")}`;
+	return normalized.replace(/[^a-zA-Z0-9._-]+/g, "_");
+}
+
+async function getOrCreateCachedDir(cacheDir, entryName, populate) {
+	mkdirSync(cacheDir, { recursive: true });
+	const finalDir = join(cacheDir, entryName);
+	if (existsSync(finalDir)) return finalDir;
+
+	const lockFile = join(cacheDir, `.lock-${entryName}`);
+	let emptyLockSince = 0;
+
+	while (true) {
+		if (existsSync(finalDir)) return finalDir;
+
+		let acquired = false;
+		try {
+			writeFileSync(lockFile, `${process.pid}\n`, { flag: "wx" });
+			acquired = true;
+		} catch (error) {
+			if (errorCode(error) !== "EEXIST") throw error;
+		}
+
+		if (acquired) {
+			const stagingWorkDir = mkdtempSync(join(cacheDir, `.work-${entryName}-`));
+			try {
+				if (existsSync(finalDir)) return finalDir;
+				const producedDir = await populate(stagingWorkDir);
+				try {
+					renameSync(producedDir, finalDir);
+				} catch (error) {
+					const code = errorCode(error);
+					if (
+						(code === "EEXIST" || code === "ENOTEMPTY") &&
+						existsSync(finalDir)
+					) {
+						return finalDir;
+					}
+					throw error;
+				}
+				return finalDir;
+			} finally {
+				rmSync(stagingWorkDir, { recursive: true, force: true });
+				rmSync(lockFile, { force: true });
+			}
+		}
+
+		try {
+			const rawPid = readFileSync(lockFile, "utf8").trim();
+			if (rawPid.length > 0) {
+				const holderPid = Number.parseInt(rawPid, 10);
+				if (!isPidAlive(holderPid)) {
+					rmSync(lockFile, { force: true });
+					emptyLockSince = 0;
+					continue;
+				}
+				emptyLockSince = 0;
+			} else {
+				const now = Date.now();
+				if (emptyLockSince === 0) emptyLockSince = now;
+				else if (now - emptyLockSince > 5000) {
+					rmSync(lockFile, { force: true });
+					emptyLockSince = 0;
+					continue;
+				}
+			}
+		} catch (error) {
+			if (errorCode(error) === "ENOENT") {
+				emptyLockSince = 0;
+				continue;
+			}
+			throw error;
+		}
+
+		await sleep(50);
+	}
+}
+
+async function prepareArtifactUncached(packageRoot, pkg, tempRoot) {
+	if (!noBuild && pkg.scripts?.build)
+		run("bun", ["run", "build"], { cwd: packageRoot });
+	if (!Array.isArray(pkg.pi?.extensions))
+		return packPackage(packageRoot, tempRoot);
+
+	verifyLoaderImports(packageRoot);
+	const publishRoot = join(tempRoot, "publish");
+	await buildPiExtension(packageRoot, publishRoot, { noCheck });
+	return noPack ? publishRoot : packPackage(publishRoot, tempRoot);
+}
+
+async function prepareArtifact(packageRoot, pkg, tempRoot) {
+	if (!artifactCacheDir) {
+		return prepareArtifactUncached(packageRoot, pkg, tempRoot);
+	}
+	const rawName =
+		typeof pkg.name === "string" && pkg.name.length > 0
+			? pkg.name
+			: relative(repoRoot, packageRoot);
+	const sanitized = sanitizePackageName(rawName);
+	const entryName =
+		noPack && Array.isArray(pkg.pi?.extensions)
+			? `${sanitized}--no-pack`
+			: sanitized;
+	return getOrCreateCachedDir(artifactCacheDir, entryName, (stagingWorkDir) =>
+		prepareArtifactUncached(packageRoot, pkg, stagingWorkDir),
+	);
+}
+
+function verifyVoiceHelpers(root) {
+	for (const platform of ["darwin", "linux", "win32"]) {
+		for (const arch of ["arm64", "x64"]) {
+			for (const [provider, name] of [
+				["openai", "pi-codex-voice"],
+				["grok/audio", "grok-audio"],
+			]) {
+				const filename = platform === "win32" ? name + ".exe" : name;
+				const path = join(
+					"src/providers",
+					provider,
+					"bin",
+					platform + "-" + arch,
+					filename,
+				);
+				if (!existsSync(join(root, path)))
+					throw new Error("Missing packed voice helper: " + path);
+			}
+		}
+	}
 }
 
 function stagePackageUnderNodeModules(packageRoot, isolatedRoot) {
@@ -263,11 +442,32 @@ function stagePackageUnderNodeModules(packageRoot, isolatedRoot) {
 		...packageJson.name.split("/"),
 	);
 	mkdirSync(dirname(stagedPackage), { recursive: true });
+	rmSync(stagedPackage, { recursive: true, force: true });
 	cpSync(packageRoot, stagedPackage, { recursive: true });
 	return stagedPackage;
 }
 
-function installRuntimeDependencies(packageRoot, isolatedRoot) {
+function runNpmInstall(cwd) {
+	run(
+		"npm",
+		[
+			"install",
+			"--ignore-scripts",
+			"--legacy-peer-deps",
+			"--no-audit",
+			"--no-fund",
+			"--package-lock=false",
+			"--prefer-offline",
+		],
+		{
+			cwd,
+			capture: true,
+			env: { npm_config_dry_run: "false", NPM_CONFIG_DRY_RUN: "false" },
+		},
+	);
+}
+
+async function installRuntimeDependencies(packageRoot, isolatedRoot) {
 	const packageJson = JSON.parse(
 		readFileSync(join(packageRoot, "package.json"), "utf8"),
 	);
@@ -280,6 +480,8 @@ function installRuntimeDependencies(packageRoot, isolatedRoot) {
 	const collect = (pkg) => {
 		const optionalPeers = pkg.peerDependenciesMeta ?? {};
 		for (const [name, range] of [
+			// loadLazyLocalModules exercises optional runtimes too.
+			...Object.entries(pkg.optionalDependencies ?? {}),
 			...Object.entries(pkg.dependencies ?? {}),
 			...Object.entries(pkg.peerDependencies ?? {}).filter(
 				([name]) =>
@@ -308,62 +510,53 @@ function installRuntimeDependencies(packageRoot, isolatedRoot) {
 			dependencies: externalDependencies,
 		}),
 	);
-	if (Object.keys(externalDependencies).length > 0) {
-		run(
-			"npm",
-			[
-				"install",
-				"--ignore-scripts",
-				"--legacy-peer-deps",
-				"--no-audit",
-				"--no-fund",
-				"--package-lock=false",
-			],
-			{
-				cwd: isolatedRoot,
-				capture: true,
-				env: { npm_config_dry_run: "false", NPM_CONFIG_DRY_RUN: "false" },
-			},
-		);
+	const sortedExternalEntries = Object.entries(externalDependencies).sort(
+		([a], [b]) => a.localeCompare(b),
+	);
+	if (sortedExternalEntries.length > 0) {
+		if (artifactCacheDir) {
+			const depsHash = createHash("sha256")
+				.update(JSON.stringify(sortedExternalEntries))
+				.digest("hex")
+				.slice(0, 24);
+			const cachedNodeModules = await getOrCreateCachedDir(
+				artifactCacheDir,
+				`.deps-${depsHash}`,
+				(stagingWorkDir) => {
+					writeFileSync(
+						join(stagingWorkDir, "package.json"),
+						JSON.stringify({
+							private: true,
+							dependencies: Object.fromEntries(sortedExternalEntries),
+						}),
+					);
+					runNpmInstall(stagingWorkDir);
+					return join(stagingWorkDir, "node_modules");
+				},
+			);
+			cpSync(cachedNodeModules, join(isolatedRoot, "node_modules"), {
+				recursive: true,
+				verbatimSymlinks: true,
+			});
+		} else {
+			runNpmInstall(isolatedRoot);
+		}
 	}
 	return [...localDependencies];
 }
 
-function stageWorkspaceDependencies(names, isolatedRoot) {
-	const packRoot = join(isolatedRoot, "workspace-packs");
-	mkdirSync(packRoot);
+async function stageWorkspaceDependencies(names, isolatedRoot) {
 	for (const name of names) {
 		const workspace = workspacePackages.get(name);
 		if (!workspace) throw new Error(`Missing workspace dependency ${name}`);
-		if (!noBuild && workspace.pkg.scripts?.build)
-			run("bun", ["run", "build"], { cwd: workspace.root });
-		const output = run(
-			"npm",
-			[
-				"pack",
-				"--ignore-scripts",
-				"--json",
-				"--pack-destination",
-				packRoot,
-				workspace.root,
-			],
-			{
-				cwd: repoRoot,
-				capture: true,
-				env: { npm_config_dry_run: "false", NPM_CONFIG_DRY_RUN: "false" },
-			},
+		const artifact = await prepareArtifact(
+			workspace.root,
+			workspace.pkg,
+			artifactCacheDir
+				? isolatedRoot
+				: mkdtempSync(join(isolatedRoot, "workspace-")),
 		);
-		const filename = packedFilename(output, name);
-		const staged = join(isolatedRoot, "node_modules", ...name.split("/"));
-		rmSync(staged, { recursive: true, force: true });
-		mkdirSync(staged, { recursive: true });
-		run("tar", [
-			"-xzf",
-			join(packRoot, filename),
-			"--strip-components=1",
-			"-C",
-			staged,
-		]);
+		stagePackageUnderNodeModules(artifact, isolatedRoot);
 	}
 }
 
@@ -424,19 +617,20 @@ for (const packageArg of packageArgs) {
 	const packageJson = JSON.parse(
 		readFileSync(join(packageRoot, "package.json"), "utf8"),
 	);
-	if (!noBuild && packageJson.scripts?.build)
-		run("bun", ["run", "build"], { cwd: packageRoot });
-	verifyLoaderImports(packageRoot);
 	const tempRoot = mkdtempSync(join(tmpdir(), "pi-extension-artifact-"));
 	try {
-		const isolatedPackage = noPack
-			? copyPackage(packageRoot, tempRoot)
-			: packPackage(packageRoot, tempRoot);
-		const workspaceDependencies = installRuntimeDependencies(
+		const isolatedPackage = await prepareArtifact(
+			packageRoot,
+			packageJson,
+			tempRoot,
+		);
+		if (packageJson.name === "@howaboua/pi-live-voice")
+			verifyVoiceHelpers(isolatedPackage);
+		const workspaceDependencies = await installRuntimeDependencies(
 			isolatedPackage,
 			tempRoot,
 		);
-		stageWorkspaceDependencies(workspaceDependencies, tempRoot);
+		await stageWorkspaceDependencies(workspaceDependencies, tempRoot);
 		const stagedPackage = stagePackageUnderNodeModules(
 			isolatedPackage,
 			tempRoot,

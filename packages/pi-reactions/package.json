@@ -1,6 +1,6 @@
 {
   "name": "@howaboua/pi-reactions",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "React to assistant replies in Pi without starting another turn",
   "type": "module",
   "main": "src/index.ts",
@@ -21,7 +21,7 @@
     "check": "bun run lint && bun run typecheck",
     "lint": "bun run format:check && oxlint --type-aware",
     "format:check": "oxfmt --check '**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,json,jsonc,json5,css}'",
-    "typecheck": "tsrs --noEmit",
+    "typecheck": "tsrs --noEmit --fast",
     "prepack": "bun run check"
   },
   "keywords": [
@@ -46,12 +46,12 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
-    "@howaboua/pi-codex-conversion": "5.4.1"
+    "@howaboua/pi-codex-conversion": "5.5.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.10.0",
     "@earendil-works/pi-tui": ">=1.10.0",
-    "@howaboua/pi-codex-conversion": ">=5.4.1"
+    "@howaboua/pi-codex-conversion": ">=5.5.0"
   },
   "peerDependenciesMeta": {
     "@howaboua/pi-codex-conversion": {

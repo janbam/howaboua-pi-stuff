@@ -6,6 +6,7 @@ import {
 import { omitAudioUrls } from "./content-output.ts";
 import { budgetOutput } from "./output-budget.ts";
 import { referenceEmittedTraceImages } from "./trace-images.js";
+import { serializableTraces } from "./trace-store.js";
 import type {
 	RuntimeContentItem,
 	RuntimeNestedFailure,
@@ -19,6 +20,7 @@ const MAX_OUTPUT_IMAGE_CHARS = 16 * 1024 * 1024;
 export function toCodeModeToolResult(
 	response: RuntimeResponse,
 	audioAvailable: boolean,
+	compact: boolean,
 	maxTokens?: number,
 ) {
 	const scriptError =
@@ -52,10 +54,14 @@ export function toCodeModeToolResult(
 		...(nestedFailures
 			? [{ type: "text" as const, text: nestedFailures }]
 			: []),
-		...(response.execSessionIds ?? []).map((sessionId) => ({
-			type: "text" as const,
-			text: formatRunningShellGuidance(sessionId, true),
-		})),
+		...(response.execSessionIds?.length
+			? [
+					{
+						type: "text" as const,
+						text: formatRunningShellGuidance(response.execSessionIds, compact),
+					},
+				]
+			: []),
 	];
 	const { content, audioItems } = budgetOutput(
 		boundedCodeModeContent(response.contentItems),
@@ -105,9 +111,11 @@ export function toCodeModeToolResult(
 				statusPrefix: Boolean(status) || empty,
 				...(response.traces
 					? {
-							traces: referenceEmittedTraceImages(
-								response.traces,
-								content.filter((item) => item.type === "image"),
+							traces: serializableTraces(
+								referenceEmittedTraceImages(
+									response.traces,
+									content.filter((item) => item.type === "image"),
+								),
 							),
 						}
 					: {}),

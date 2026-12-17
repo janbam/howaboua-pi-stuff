@@ -18,28 +18,53 @@ import {
 import { type BoardMode, readBoardConfig } from "./config.js";
 
 const nativeId = str({ pattern: "^[a-zA-Z0-9_.-]+$" });
-export const BindingSchema = obj(
+const bindingFields = {
+	protocol: lit(1),
+	boardId: nativeId,
+	rootSessionId: nativeId,
+	sessionId: nativeId,
+	agentName: str({
+		pattern: "^/[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_-]+)*$",
+	}),
+	parentSessionId: opt(nativeId),
+	ownerFolder: str({ minLength: 1 }),
+	databasePath: str({ minLength: 1 }),
+	enabled: bool(),
+	upstream: opt(str({ minLength: 1 })),
+};
+export const BindingSchema = obj(bindingFields, { open: false });
+export type BoardBinding = Static<typeof BindingSchema>;
+// Session journals can contain both historical paths and already migrated
+// native references. Never accept a historical alias on the live transport.
+const SavedBindingSchema = obj(
 	{
-		protocol: lit(1),
-		boardId: nativeId,
-		rootSessionId: nativeId,
-		sessionId: nativeId,
-		agentName: str({
-			pattern: "^/[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_-]+)*$",
-		}),
-		parentSessionId: opt(nativeId),
-		ownerFolder: str({ minLength: 1 }),
-		databasePath: str({ minLength: 1 }),
-		enabled: bool(),
-		upstream: opt(str({ minLength: 1 })),
+		...bindingFields,
+		legacyAgentName: opt(str({ pattern: "^/root(?:/[a-zA-Z0-9_-]+)*$" })),
 	},
 	{ open: false },
 );
-export type BoardBinding = Static<typeof BindingSchema>;
+const checkSavedBinding = compile(SavedBindingSchema).check;
+
+function savedBinding(value: unknown): BoardBinding {
+	if (!checkSavedBinding(value)) throw new Error("Invalid saved board binding");
+	const { legacyAgentName: _alias, ...saved } = value as Static<
+		typeof SavedBindingSchema
+	>;
+	const owner = saved.sessionId === saved.rootSessionId;
+	if (
+		saved.boardId === saved.rootSessionId &&
+		(owner
+			? saved.agentName === "/root" && !saved.upstream && !saved.parentSessionId
+			: saved.agentName.startsWith("/root/") && saved.upstream)
+	)
+		saved.agentName = `/${saved.sessionId}`;
+	return parseBinding(saved);
+}
+
 const ChildSchema = obj(
 	{
 		parentSessionId: nativeId,
-		binding: BindingSchema,
+		binding: SavedBindingSchema,
 		machine: str(),
 		sessionFile: str({ minLength: 1 }),
 	},
@@ -64,19 +89,112 @@ const SettingSchema = obj(
 );
 const settingSchemaValidator = compile(SettingSchema);
 
-function sessionBoardSetting(ctx: ExtensionContext): BoardMode | undefined {
-	let mode: BoardMode | undefined;
-	for (const entry of ctx.sessionManager.getEntries()) {
-		if (entry.type !== "custom" || entry.customType !== SETTING) continue;
-		if (!settingSchemaValidator.check(entry.data))
-			throw new Error("Invalid saved board setting");
-		const value = entry.data as Static<typeof SettingSchema>;
-		if (value.sessionId === ctx.sessionManager.getSessionId()) {
-			if (value.mode !== undefined) mode = value.mode;
-			else if (value.enabled !== null) mode = value.enabled ? "on" : "off";
+type RootBoardSetting =
+	| {
+			mode: BoardMode;
+			enabled: boolean;
+			source: "session" | "folder" | "global default";
+			error?: undefined;
+	  }
+	| {
+			mode: "off";
+			enabled: false;
+			source: "invalid configuration";
+			error: string;
+	  };
+
+export interface ResolvedBoardIdentity {
+	binding: BoardBinding;
+	mode: BoardMode;
+	setting: RootBoardSetting | undefined;
+}
+
+interface SessionIdentitySnapshot {
+	sessionId: string;
+	ownerFolder: string;
+	entriesLen: number;
+	lastEntryId: string | undefined;
+	savedBinding: BoardBinding | undefined;
+	sessionMode: BoardMode | undefined;
+}
+
+const sessionIdentityCache = new WeakMap<object, SessionIdentitySnapshot>();
+
+function readSessionIdentitySnapshot(
+	ctx: ExtensionContext,
+): SessionIdentitySnapshot {
+	const sessionManager = ctx.sessionManager;
+	const sessionId = sessionManager.getSessionId();
+	const ownerFolder = resolve(sessionManager.getCwd());
+	const entries = sessionManager.getEntries();
+	const entriesLen = entries.length;
+	const lastEntryId = entries.at(-1)?.id;
+	const cached = sessionIdentityCache.get(sessionManager);
+	if (
+		cached &&
+		cached.sessionId === sessionId &&
+		cached.ownerFolder === ownerFolder &&
+		cached.entriesLen === entriesLen &&
+		cached.lastEntryId === lastEntryId
+	) {
+		return cached;
+	}
+	let saved: BoardBinding | undefined;
+	let sessionMode: BoardMode | undefined;
+	for (const entry of entries) {
+		if (entry.type !== "custom") continue;
+		if (entry.customType === BINDING) {
+			const candidate = savedBinding(entry.data);
+			if (candidate.sessionId === sessionId) saved = candidate;
+		} else if (entry.customType === SETTING) {
+			if (!settingSchemaValidator.check(entry.data))
+				throw new Error("Invalid saved board setting");
+			const value = entry.data as Static<typeof SettingSchema>;
+			if (value.sessionId === sessionId) {
+				if (value.mode !== undefined) sessionMode = value.mode;
+				else if (value.enabled !== null)
+					sessionMode = value.enabled ? "on" : "off";
+			}
 		}
 	}
-	return mode;
+	const snapshot: SessionIdentitySnapshot = {
+		sessionId,
+		ownerFolder,
+		entriesLen,
+		lastEntryId,
+		savedBinding: saved,
+		sessionMode,
+	};
+	sessionIdentityCache.set(sessionManager, snapshot);
+	return snapshot;
+}
+
+function resolveRootSettingFromSnapshot(
+	ownerFolder: string,
+	sessionMode: BoardMode | undefined,
+): RootBoardSetting {
+	try {
+		const config = readBoardConfig(ownerFolder);
+		const mode: BoardMode =
+			sessionMode ?? config.folderMode ?? config.globalMode;
+		return {
+			mode,
+			enabled: mode !== "off",
+			source:
+				sessionMode !== undefined
+					? "session"
+					: config.folderMode !== undefined
+						? "folder"
+						: "global default",
+		};
+	} catch (error) {
+		return {
+			mode: "off" as const,
+			enabled: false,
+			source: "invalid configuration",
+			error: String(error),
+		};
+	}
 }
 
 export function saveBoardMode(
@@ -89,23 +207,16 @@ export function saveBoardMode(
 		enabled: mode !== "off",
 		mode,
 	});
+	sessionIdentityCache.delete(ctx.sessionManager);
 }
 
-export function rootBoardSetting(ctx: ExtensionContext) {
+export function rootBoardSetting(ctx: ExtensionContext): RootBoardSetting {
 	try {
-		const config = readBoardConfig(resolve(ctx.sessionManager.getCwd()));
-		const session = sessionBoardSetting(ctx);
-		const mode: BoardMode = session ?? config.folderMode ?? config.globalMode;
-		return {
-			mode,
-			enabled: mode !== "off",
-			source:
-				session !== undefined
-					? "session"
-					: config.folderMode !== undefined
-						? "folder"
-						: "global default",
-		};
+		const snapshot = readSessionIdentitySnapshot(ctx);
+		return resolveRootSettingFromSnapshot(
+			snapshot.ownerFolder,
+			snapshot.sessionMode,
+		);
 	} catch (error) {
 		return {
 			mode: "off" as const,
@@ -126,43 +237,54 @@ export function parseBinding(value: unknown): BoardBinding {
 		throw new Error("Board agent reference does not match its native session");
 	return { ...saved, agentName };
 }
-export function boardMode(ctx: ExtensionContext): BoardMode {
+
+export function resolveBoardIdentity(
+	ctx: ExtensionContext,
+): ResolvedBoardIdentity {
 	const sessionId = ctx.sessionManager.getSessionId();
 	assertSessionIdentity(sessionId);
-	let saved: BoardBinding | undefined;
-	for (const entry of ctx.sessionManager.getEntries()) {
-		if (entry.type !== "custom" || entry.customType !== BINDING) continue;
-		const candidate = parseBinding(entry.data);
-		if (candidate.sessionId === sessionId) saved = candidate;
+	const snapshot = readSessionIdentitySnapshot(ctx);
+	const saved = snapshot.savedBinding;
+	if (saved?.upstream) {
+		return {
+			binding: saved,
+			mode: saved.enabled ? "on" : "off",
+			setting: undefined,
+		};
 	}
-	if (saved?.upstream) return saved.enabled ? "on" : "off";
-	return rootBoardSetting(ctx).mode;
+	const setting = resolveRootSettingFromSnapshot(
+		snapshot.ownerFolder,
+		snapshot.sessionMode,
+	);
+	return {
+		binding: {
+			...(saved ?? {
+				protocol: 1,
+				sessionId,
+				rootSessionId: sessionId,
+				boardId: sessionId,
+				agentName: `/${sessionId}`,
+				ownerFolder: snapshot.ownerFolder,
+				databasePath: resolve(
+					snapshot.ownerFolder,
+					".pi",
+					"agent-message-board.sqlite",
+				),
+				enabled: false,
+			}),
+			enabled: setting.mode === "on",
+		},
+		mode: setting.mode,
+		setting,
+	};
+}
+
+export function boardMode(ctx: ExtensionContext): BoardMode {
+	return resolveBoardIdentity(ctx).mode;
 }
 
 export function binding(ctx: ExtensionContext): BoardBinding {
-	const sessionId = ctx.sessionManager.getSessionId();
-	assertSessionIdentity(sessionId);
-	let saved: BoardBinding | undefined;
-	for (const entry of ctx.sessionManager.getEntries()) {
-		if (entry.type !== "custom" || entry.customType !== BINDING) continue;
-		const candidate = parseBinding(entry.data);
-		if (candidate.sessionId === sessionId) saved = candidate;
-	}
-	const ownerFolder = resolve(ctx.sessionManager.getCwd());
-	if (saved?.upstream) return saved;
-	return {
-		...(saved ?? {
-			protocol: 1,
-			sessionId,
-			rootSessionId: sessionId,
-			boardId: sessionId,
-			agentName: `/${sessionId}`,
-			ownerFolder,
-			databasePath: resolve(ownerFolder, ".pi", "agent-message-board.sqlite"),
-			enabled: false,
-		}),
-		enabled: rootBoardSetting(ctx).mode === "on",
-	};
+	return resolveBoardIdentity(ctx).binding;
 }
 function assertSessionIdentity(...ids: string[]) {
 	if (ids.includes("root"))
@@ -178,12 +300,12 @@ export function members(ctx: ExtensionContext): BoardBinding[] {
 	const found = new Map([[own.sessionId, own]]);
 	for (const entry of ctx.sessionManager.getEntries()) {
 		if (entry.type === "custom" && entry.customType === REMOVED) {
-			const value = parseBinding(entry.data);
+			const value = savedBinding(entry.data);
 			if (value.boardId === own.boardId) found.delete(value.sessionId);
 			continue;
 		}
 		if (entry.type !== "custom" || entry.customType !== MEMBER) continue;
-		const value = parseBinding(entry.data);
+		const value = savedBinding(entry.data);
 		if (value.rootSessionId === own.sessionId && value.boardId === own.boardId)
 			found.set(value.sessionId, value);
 	}
@@ -197,7 +319,7 @@ export function children(ctx: ExtensionContext): BoardChild[] {
 	const found = new Map<string, BoardChild>();
 	for (const entry of ctx.sessionManager.getEntries()) {
 		if (entry.type === "custom" && entry.customType === REMOVED) {
-			const value = parseBinding(entry.data);
+			const value = savedBinding(entry.data);
 			if (value.boardId === own.boardId) found.delete(value.sessionId);
 			continue;
 		}
@@ -211,7 +333,7 @@ export function children(ctx: ExtensionContext): BoardChild[] {
 		)
 			found.set(value.binding.sessionId, {
 				...value,
-				binding: parseBinding(value.binding),
+				binding: savedBinding(value.binding),
 			});
 	}
 	return [...found.values()];

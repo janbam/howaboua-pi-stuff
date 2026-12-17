@@ -1,3 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+// Pi owns the nested call's cancellation signal. A steering yield only
+// shortens this call's output wait, never startup, writes or process life.
+export const shellObservation = new AsyncLocalStorage<AbortSignal>();
+
 export interface WaitableSession {
 	exitCode: number | null | undefined;
 	outputVersion: number;
@@ -27,7 +33,12 @@ export function waitForExitOrInactivity(
 ): Promise<number> {
 	if (session.exitCode !== undefined && session.exitCode !== null)
 		return Promise.resolve(0);
-	if (signal?.aborted) return Promise.resolve(0);
+	const yieldSignal = shellObservation.getStore();
+	const stopWaiting =
+		yieldSignal && signal
+			? AbortSignal.any([signal, yieldSignal])
+			: (yieldSignal ?? signal);
+	if (stopWaiting?.aborted) return Promise.resolve(0);
 
 	const startedAt = Date.now();
 	const hardLimitMs = Math.max(idleTimeMs, maxWaitMs);
@@ -36,6 +47,9 @@ export function waitForExitOrInactivity(
 	let hardTimer: ReturnType<typeof setTimeout> | undefined;
 	let lastUpdateAt = 0;
 	let outputVersion = session.outputVersion;
+	let lastEmittedOutputVersion = session.outputVersion;
+	let lastEmittedCompleted =
+		session.exitCode !== undefined && session.exitCode !== null;
 	return new Promise((resolvePromise) => {
 		let abortCleanup: (() => void) | undefined;
 		let done = false;
@@ -53,10 +67,22 @@ export function waitForExitOrInactivity(
 			resolvePromise(Date.now() - startedAt);
 		};
 		const emitUpdate = (force = false) => {
+			if (!onUpdate) return;
+			const completed =
+				session.exitCode !== undefined && session.exitCode !== null;
+			if (
+				!force &&
+				session.outputVersion === lastEmittedOutputVersion &&
+				completed === lastEmittedCompleted
+			) {
+				return;
+			}
 			const now = Date.now();
 			if (!force && now - lastUpdateAt < 250) return;
 			lastUpdateAt = now;
-			onUpdate?.(now - startedAt);
+			lastEmittedOutputVersion = session.outputVersion;
+			lastEmittedCompleted = completed;
+			onUpdate(now - startedAt);
 		};
 		const onWake = () => {
 			if (session.exitCode === undefined || session.exitCode === null) {
@@ -73,7 +99,7 @@ export function waitForExitOrInactivity(
 		};
 		idleTimer = setTimeout(finish, idleTimeMs);
 		hardTimer = setTimeout(finish, hardLimitMs);
-		abortCleanup = registerAbortHandler(signal, finish);
+		abortCleanup = registerAbortHandler(stopWaiting, finish);
 		if (onUpdate) updateTimer = setInterval(emitUpdate, 250);
 		session.listeners.add(onWake);
 	});

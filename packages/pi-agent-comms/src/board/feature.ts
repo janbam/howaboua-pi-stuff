@@ -12,7 +12,10 @@ export async function createBoardFeature(
 	pi: ExtensionAPI,
 	openSettings?: OpenSettings,
 ): Promise<CommsFeature> {
-	const board = await acquireBoard(pi);
+	const board = await acquireBoard(pi, async () => {
+		const { BoardRuntime } = await import("./runtime/coordinator.js");
+		return new BoardRuntime(pi);
+	});
 	const open = async (ctx: ExtensionContext) => {
 		const { openBoardSettings } = await import("./settings/panel.js");
 		return openBoardSettings(pi, ctx, board, Boolean(openSettings));

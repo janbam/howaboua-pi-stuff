@@ -1,3 +1,4 @@
+import { retainReplayProvenance } from "./request-provenance.ts";
 import { isResponsesInputAudioItem } from "@howaboua/pi-codex-wire/audio";
 import type {
 	ResponsesInputContentItem,
@@ -54,7 +55,7 @@ export function cloneResponsesInputMessageItem(
 	item: ResponsesInputMessageItem,
 ): ResponsesInputMessageItem {
 	// Replay matching compares the wire shape, including optional type/metadata.
-	return structuredClone(item);
+	return retainReplayProvenance(item, structuredClone(item));
 }
 
 export function cloneStructuredValue(value: unknown): unknown {
@@ -99,7 +100,12 @@ export function cloneResponsesInputSlice(
 	const cloned: ResponsesInputItem[] = [];
 	for (const item of items) {
 		try {
-			cloned.push(cloneStructuredValue(item) as ResponsesInputItem);
+			cloned.push(
+				retainReplayProvenance(
+					item,
+					cloneStructuredValue(item) as ResponsesInputItem,
+				),
+			);
 		} catch {
 			return undefined;
 		}
@@ -123,13 +129,19 @@ export function areEquivalentValues(left: unknown, right: unknown): boolean {
 	}
 	if (isRecord(left) || isRecord(right)) {
 		if (!isRecord(left) || !isRecord(right)) return false;
-		const leftKeys = Object.keys(left).sort();
-		const rightKeys = Object.keys(right).sort();
-		if (!areEquivalentValues(leftKeys, rightKeys)) return false;
-		for (const key of leftKeys) {
-			if (!areEquivalentValues(left[key]!, right[key]!)) return false;
+		let leftCount = 0;
+		for (const key in left) {
+			if (!Object.hasOwn(left, key)) continue;
+			leftCount++;
+			if (!Object.prototype.propertyIsEnumerable.call(right, key)) return false;
+			if (!areEquivalentValues(left[key], right[key])) return false;
 		}
-		return true;
+		let rightCount = 0;
+		for (const key in right) {
+			if (!Object.hasOwn(right, key)) continue;
+			if (++rightCount > leftCount) return false;
+		}
+		return rightCount === leftCount;
 	}
 	return false;
 }

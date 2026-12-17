@@ -1,6 +1,6 @@
 {
   "name": "@howaboua/pi-codex-conversion",
-  "version": "5.4.1",
+  "version": "5.5.0",
   "description": "Codex-oriented tools and prompts for Pi",
   "type": "module",
   "repository": {
@@ -87,7 +87,7 @@
   ],
   "scripts": {
     "build": "node -e \"const fs=require('node:fs'); fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
-    "typecheck": "tsrs --noEmit -p tsconfig.json",
+    "typecheck": "tsrs --noEmit --fast -p tsconfig.json",
     "bench:code-modes": "tsx scripts/bench-code-modes.ts",
     "check": "node ../../scripts/sync-browser-cdp.mjs --check && bun run lint && bun run typecheck",
     "publish:dry-run": "npm publish --dry-run",
@@ -125,12 +125,15 @@
   },
   "dependencies": {
     "@earendil-works/pi-schema": "1.10.0",
-    "@howaboua/pi-codex-wire": "0.1.0",
+    "@howaboua/pi-codex-wire": "0.2.0",
     "acorn": "8.19.0",
     "proxy-from-env": "2.1.0",
     "smol-toml": "1.9.1",
     "undici": "8.14.0",
     "web-tree-sitter": "0.27.2"
+  },
+  "optionalDependencies": {
+    "psychoscript": "0.20.0"
   },
   "engines": {
     "node": ">=22.19.0"

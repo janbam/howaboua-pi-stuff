@@ -103,9 +103,13 @@ export function createNotesFeature(
 	const ensure = (ctx: ExtensionContext): Promise<NotesRuntime> => {
 		if (loading) return loading;
 		loading = (async () => {
-			const { createNotesRuntime } = await import("./index.js");
 			if (closed) throw new Error("Session changed; reopen Notes settings");
-			runtime = await createNotesRuntime(pi, await ensureStore());
+			const [{ createNotesRuntime }, openedStore] = await Promise.all([
+				import("./index.js"),
+				ensureStore(),
+			]);
+			if (closed) throw new Error("Session changed; reopen Notes settings");
+			runtime = await createNotesRuntime(pi, openedStore);
 			if (closed) throw new Error("Session changed; reopen Notes settings");
 			await runtime.start(ctx, settings);
 			return runtime;
@@ -135,10 +139,13 @@ export function createNotesFeature(
 		ctx: ExtensionCommandContext,
 		initial: "notes" | "roles" = "notes",
 	) => {
-		const { createNotesSettings } = await import("./settings-command.js");
+		const [{ createNotesSettings }, openedStore] = await Promise.all([
+			import("./settings-command.js"),
+			ensureStore(),
+		]);
 		return createNotesSettings(
 			owner,
-			await ensureStore(),
+			openedStore,
 			commsSettingsPath(),
 			Boolean(openSettings),
 		)(ctx, initial);

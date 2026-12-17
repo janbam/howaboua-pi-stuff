@@ -78,21 +78,25 @@ export default async function (pi: ExtensionAPI) {
 					schedule(watch, ctx, MINUTE);
 					return;
 				}
-				const pr =
-					watch.thread.kind === "pr"
-						? await client.prSnapshot(watch.thread)
-						: undefined;
-				if (pr) {
+				let pr:
+					| { state: "open" | "closed" | "merged"; headSha: string }
+					| undefined;
+				let seen: ThreadSnapshot;
+				if (watch.thread.kind === "pr") {
+					const polled = await client.prPoll(watch.thread);
 					if (watch.controller.signal.aborted) return;
+					pr = polled.pr;
 					if (pr.state !== "open") {
 						deliver(pi, `${watch.thread.url}: PR ${pr.state}. Watch stopped.`);
 						watches.delete(watch.thread.url);
 						watch.controller.abort();
 						return;
 					}
+					seen = polled.snapshot;
+				} else {
+					seen = await client.issueSnapshot(watch.thread);
+					if (watch.controller.signal.aborted) return;
 				}
-				const seen = await client.snapshot(watch.thread);
-				if (watch.controller.signal.aborted) return;
 				const conversationChanges = [...seen.conversation].filter(
 					([id, version]) => watch.seen.conversation.get(id) !== version,
 				).length;
@@ -149,7 +153,10 @@ export default async function (pi: ExtensionAPI) {
 		name: "github_watch",
 		label: "GitHub watch",
 		description:
-			"Watch GitHub feedback, PR commits or Actions completion in this session",
+			"Watch GitHub feedback, PR commits or Actions completion in this session instead of polling gh",
+		promptGuidelines: [
+			"github_watch: When following a PR, watch its URL for feedback and each relevant Actions run URL separately for completion. Read details with gh.",
+		],
 		parameters: WatchParameters,
 		async execute(_id, args, signal, _update, ctx) {
 			if (!checkParameters(args))
@@ -207,10 +214,16 @@ export default async function (pi: ExtensionAPI) {
 			};
 			const runSnapshot =
 				thread.kind === "run" ? await client.runSnapshot(thread) : undefined;
-			const pr =
-				thread.kind === "pr" ? await client.prSnapshot(thread) : undefined;
-			if (thread.kind !== "run" && (!pr || pr.state === "open"))
-				seen = await client.snapshot(thread);
+			let pr:
+				| { state: "open" | "closed" | "merged"; headSha: string }
+				| undefined;
+			if (thread.kind === "pr") {
+				const polled = await client.prPoll(thread);
+				pr = polled.pr;
+				seen = polled.snapshot;
+			} else if (thread.kind === "issue") {
+				seen = await client.issueSnapshot(thread);
+			}
 			if (generation !== epoch || signal?.aborted)
 				throw new Error("Watch setup interrupted. Retry in this session.");
 			if (watches.get(thread.url)?.state === "watching")
@@ -249,10 +262,7 @@ export default async function (pi: ExtensionAPI) {
 		const { adaptToolForCodeMode, registerCodeModeExtensionTools } =
 			await import("@howaboua/pi-codex-conversion/code-mode");
 		const registration = registerCodeModeExtensionTools(pi, () => [
-			adaptToolForCodeMode(tool, {
-				discovery: "empty",
-				deferLoading: true,
-			}),
+			adaptToolForCodeMode(tool, { discovery: "empty" }),
 		]);
 		pi.on("session_shutdown", () => registration.unregister());
 	} catch (error) {

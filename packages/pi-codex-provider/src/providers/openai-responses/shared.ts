@@ -1,3 +1,4 @@
+import { recordCustomProjection } from "../../adapter/replay/request-provenance.ts";
 import { supportsAudioInput } from "@howaboua/pi-codex-wire/audio";
 import {
 	projectInputBlock,
@@ -87,6 +88,8 @@ interface ConvertResponsesMessagesOptions {
 	supportsAdditionalTools?: boolean | undefined;
 	supportsToolSearch?: boolean | undefined;
 	toolOptions?: ConvertResponsesToolsOptions | undefined;
+	normalizedContext?: TranscriptContext | undefined;
+	transcriptTools?: ReturnType<typeof resolveTranscriptTools> | undefined;
 }
 
 interface ConvertResponsesToolsOptions {
@@ -124,10 +127,9 @@ export function convertResponsesMessages<TApi extends Api>(
 	allowedToolCallProviders: ReadonlySet<string>,
 	options?: ConvertResponsesMessagesOptions,
 ): ResponseInput {
-	const normalizedContext = resolveTranscript(
-		context,
-		options?.supportsMidConvoSystemMessages,
-	);
+	const normalizedContext =
+		options?.normalizedContext ??
+		resolveTranscript(context, options?.supportsMidConvoSystemMessages);
 	const messages: ResponseInput = [];
 	const allowAudio = supportsAudioInput(model);
 	const customInputs = responsesCustomInputProperties(context.messages);
@@ -170,12 +172,14 @@ export function convertResponsesMessages<TApi extends Api>(
 		model as Model<Api>,
 		normalizeToolCallId as never,
 	);
-	const transcriptTools = resolveTranscriptTools(
-		normalizedContext.messages,
-		options?.supportsAdditionalTools || options?.supportsToolSearch
-			? "additions"
-			: "none",
-	);
+	const transcriptTools =
+		options?.transcriptTools ??
+		resolveTranscriptTools(
+			normalizedContext.messages,
+			options?.supportsAdditionalTools || options?.supportsToolSearch
+				? "additions"
+				: "none",
+		);
 	const anchoredToolNames = new Set<string>();
 	let declarationIndex = 0;
 	for (const message of normalizedContext.messages) {
@@ -255,9 +259,11 @@ export function convertResponsesMessages<TApi extends Api>(
 					],
 				});
 			} else {
-				const content = msg.content.map((item) =>
-					projectInputBlock(item, allowAudio),
-				);
+				const content = msg.content.map((item) => {
+					const block = projectInputBlock(item, allowAudio);
+					recordCustomProjection(item, block);
+					return block;
+				});
 				if (content.length > 0) messages.push({ role: "user", content });
 			}
 		} else if (msg.role === "assistant") {

@@ -1,6 +1,6 @@
 {
   "name": "@howaboua/pi-codex-provider",
-  "version": "0.1.1",
+  "version": "0.1.4",
   "description": "Codex transport, context compaction and OpenAI controls for Pi",
   "type": "module",
   "license": "MIT",
@@ -48,7 +48,7 @@
   "scripts": {
     "build": "node -e \"const fs=require('node:fs'); fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && tsc -p tsconfig.compaction-declarations.json",
     "check": "bun run lint && bun run typecheck",
-    "typecheck": "tsrs --noEmit -p tsconfig.json",
+    "typecheck": "tsrs --noEmit --fast -p tsconfig.json",
     "format:check": "oxfmt --check '**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,json,jsonc,json5,css}'",
     "lint": "bun run format:check && oxlint --type-aware",
     "prepack": "node ../../scripts/build-codex-pack.mjs && bun run check",
@@ -75,7 +75,7 @@
   },
   "dependencies": {
     "@earendil-works/pi-schema": "1.10.0",
-    "@howaboua/pi-codex-wire": "0.1.0",
+    "@howaboua/pi-codex-wire": "0.2.0",
     "https-proxy-agent": "9.1.0",
     "openai": "7.66.0",
     "proxy-from-env": "2.1.0",

@@ -6,6 +6,7 @@ import {
 	type Transport,
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig } from "../../../adapter/activation/config.ts";
+import { resolveFastModeServiceTier } from "../../../adapter/activation/fast-mode.ts";
 import { nativeCompactionConfigured } from "../../../adapter/provider-policy.ts";
 import { createGrammarToolInputProperties } from "../../constrained-sampling.ts";
 import { readServiceTier } from "../usage.ts";
@@ -55,6 +56,12 @@ export type CodexProviderRuntimeConfig = Pick<ProviderConfig, "openai"> &
 	Partial<Pick<ProviderConfig, "compaction">>;
 
 export interface CodexTransportRecoveryDependencies {
+	takePromptHandshake?:
+		| ((
+				sessionId: string,
+				signal: AbortSignal | undefined,
+		  ) => ReturnType<typeof preconnectWebSocket>)
+		| undefined;
 	getConfig?: () => CodexProviderRuntimeConfig | undefined;
 	responsesLite: boolean;
 	turnState?: CodexTurnState | undefined;
@@ -68,6 +75,7 @@ export interface CodexTransportRecoveryDependencies {
 		context: TranscriptContext,
 		options: OpenAICodexStreamOptions | undefined,
 		responsesLite: boolean,
+		resolvedContext?: TranscriptContext | undefined,
 	) => Promise<ResponsesBody>;
 }
 
@@ -186,8 +194,21 @@ export class CodexTransportRequest<TApi extends Api> {
 		const websocketRequestId =
 			effectiveOptions?.sessionId || createCodexRequestId();
 
-		// Pi has completed every before_agent_start/context hook. Only the
-		// handshake overlaps payload rewrites and image preparation, never warmup.
+		// Start model-catalog discovery in parallel with WS preconnect and body preparation.
+		const initialDiscoveryHeaders = effectiveOptions.headers;
+		const daybreakPrefetch = runtimeConfig
+			? resolveDaybreakAccess(
+					model,
+					effectiveOptions,
+					runtimeConfig.openai.daybreak,
+					model.id,
+				).then(
+					(value) => ({ ok: true as const, value }),
+					(error: unknown) => ({ ok: false as const, error }),
+				)
+			: undefined;
+
+		// Claim only the handshake. Warmup still waits for the final body.
 		if (
 			effectiveTransport !== "sse" &&
 			deps.beforeRequestSend &&
@@ -197,53 +218,73 @@ export class CodexTransportRequest<TApi extends Api> {
 			validateWebSocketTimeoutOptions(effectiveOptions);
 			// Do not let async OS discovery change the route's User-Agent mid-preparation.
 			await osInfoReady;
-			this.preconnect = preconnectWebSocket(
-				resolveCodexWebSocketUrl(model.baseUrl),
-				buildWebSocketHeaders(
-					model.headers,
-					effectiveOptions.headers,
+			this.preconnect =
+				deps.takePromptHandshake?.(
+					effectiveOptions.sessionId,
+					effectiveOptions.signal,
+				) ??
+				preconnectWebSocket(
+					resolveCodexWebSocketUrl(model.baseUrl),
+					buildWebSocketHeaders(
+						model.headers,
+						effectiveOptions.headers,
+						accountId,
+						apiKey,
+						websocketRequestId,
+						{
+							model: model.id,
+							service_tier:
+								(runtimeConfig &&
+									resolveFastModeServiceTier(
+										runtimeConfig.openai.fast,
+										model.id,
+									)) ??
+								effectiveOptions.serviceTier ??
+								undefined,
+						},
+						userAgent,
+					),
+					effectiveOptions.sessionId,
 					accountId,
-					apiKey,
-					websocketRequestId,
-					{
-						model: model.id,
-						service_tier: effectiveOptions.serviceTier ?? undefined,
-					},
-					userAgent,
-				),
-				effectiveOptions.sessionId,
-				accountId,
-				effectiveOptions.signal,
-				normalizeTimeoutMs(
-					effectiveOptions.websocketConnectTimeoutMs,
-					"websocketConnectTimeoutMs",
-				),
-				effectiveOptions.env,
-				(error) =>
-					diagnostics?.({
-						type: "failure",
-						lane: "prewarm",
-						transport: "websocket",
-						failure: codexDiagnosticsFailure(error),
-					}),
-				diagnostics,
-			);
+					effectiveOptions.signal,
+					normalizeTimeoutMs(
+						effectiveOptions.websocketConnectTimeoutMs,
+						"websocketConnectTimeoutMs",
+					),
+					effectiveOptions.env,
+					(error) =>
+						diagnostics?.({
+							type: "failure",
+							lane: "prewarm",
+							transport: "websocket",
+							failure: codexDiagnosticsFailure(error),
+						}),
+					diagnostics,
+				);
 		}
 		const reconstructedBody = await deps.prepareRequestBody(
 			model,
 			this.context,
 			effectiveOptions,
 			responsesLite,
+			this.resolvedContext,
 		);
-		const { body: preparedBody, canonicalHistory } =
-			effectiveOptions.canonicalCompaction
-				? { body: reconstructedBody, canonicalHistory: "compaction" as const }
-				: resolveCanonicalSessionRequest(
-						effectiveOptions.sessionId,
-						resolveCodexWebSocketUrl(model.baseUrl),
-						accountId,
-						reconstructedBody,
-					);
+		const {
+			body: preparedBody,
+			canonicalHistory,
+			validatedPrefix,
+		} = effectiveOptions.canonicalCompaction
+			? {
+					body: reconstructedBody,
+					canonicalHistory: "compaction" as const,
+					validatedPrefix: undefined,
+				}
+			: resolveCanonicalSessionRequest(
+					effectiveOptions.sessionId,
+					resolveCodexWebSocketUrl(model.baseUrl),
+					accountId,
+					reconstructedBody,
+				);
 		const body =
 			effectiveOptions.audioRecovery?.resume(preparedBody) ?? preparedBody;
 		if (hasRemoteCompactionV2Input(body.input))
@@ -286,12 +327,23 @@ export class CodexTransportRequest<TApi extends Api> {
 			}
 		}
 		if (runtimeConfig) {
-			const accessPrograms = await resolveDaybreakAccess(
-				model,
-				effectiveOptions,
-				runtimeConfig.openai.daybreak,
-				body.model,
-			);
+			let accessPrograms: Awaited<ReturnType<typeof resolveDaybreakAccess>>;
+			if (
+				daybreakPrefetch &&
+				effectiveOptions.headers === initialDiscoveryHeaders &&
+				body.model === model.id
+			) {
+				const prefetched = await daybreakPrefetch;
+				if (!prefetched.ok) throw prefetched.error;
+				accessPrograms = prefetched.value;
+			} else {
+				accessPrograms = await resolveDaybreakAccess(
+					model,
+					effectiveOptions,
+					runtimeConfig.openai.daybreak,
+					body.model,
+				);
+			}
 			delete body.access_programs;
 			if (accessPrograms) body.access_programs = accessPrograms;
 		}
@@ -333,6 +385,7 @@ export class CodexTransportRequest<TApi extends Api> {
 			reconstructedBody,
 			body,
 			canonicalHistory,
+			validatedPrefix,
 			baseSseHeaders,
 			websocketHeaders,
 			websocketBody,

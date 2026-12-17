@@ -1,5 +1,80 @@
 # @howaboua/pi-extensions
 
+## 0.0.121
+
+- Bundled updates:
+
+  - **@howaboua/pi-ask**:
+
+    - Pi loads precompiled JavaScript instead of transpiling TypeScript at startup.
+
+  - **@howaboua/pi-better-skills-tool**:
+
+    Pi now loads precompiled, minified JavaScript from npm instead of transpiling TypeScript at startup.
+
+    - Skill discovery and lookup avoid scanning the same package directories repeatedly.
+
+  - **@howaboua/pi-cache-hit-predictor**:
+
+    - Update notices now follow Pi’s `collapseChangelog` setting.
+    - Pi loads precompiled JavaScript instead of transpiling TypeScript at startup.
+
+  - **@howaboua/pi-github-watch**:
+
+    - GitHub Watch checks pull request status, comments, reviews and threads in one request instead of four.
+
+  - **@howaboua/pi-gpt-switcher**:
+
+    - Pi loads precompiled JavaScript instead of transpiling TypeScript at startup.
+
+  - **@howaboua/pi-live-voice**:
+
+    - LAN voice calls use less CPU while streaming replies. Slow connections no longer lose tool completion events that could leave Pi Pet showing a running tool.
+    - The LAN browser shows a shortened preview of oversized Pi events instead of dropping them.
+    - Gemini, OpenAI dictation and Grok voice sessions use fewer temporary audio buffers.
+
+  - **@howaboua/pi-reactions**:
+
+    - Pi loads precompiled JavaScript instead of transpiling TypeScript at startup.
+
+  - **@howaboua/pi-shepherdr**:
+
+    - Monitoring active workers uses less CPU and disk I/O. Worker notices keep arriving when the set of monitored sessions changes.
+    - Starting a reviewer in a large repository no longer blocks Pi while Git checks the working tree.
+
+  - **@howaboua/pi-suggestions**:
+
+    - Pi loads precompiled JavaScript instead of transpiling TypeScript at startup.
+
+  - **@howaboua/pi-unicode-charts**:
+
+    - Pi loads precompiled JavaScript instead of transpiling TypeScript at startup.
+
+## 0.0.120
+
+- Updated bundled packages.
+
+## 0.0.119
+
+- Bundled updates:
+
+  - **@howaboua/pi-github-watch**: GitHub Watch now appears in Code Mode’s tool instructions so agents can follow PR feedback and Actions runs without repeatedly calling the GitHub CLI. Pi loads precompiled, minified JavaScript from npm.
+  - **@howaboua/pi-live-voice**:
+
+    Pi now loads precompiled, minified JavaScript from npm instead of transpiling TypeScript at startup.
+
+    - Added **Native Audio Dictation** to `/live-voice` and the LAN remote. With GPT-6.3 Astra through Pi Codex Provider, dictation can attach recordings to your draft. Other models still receive text.
+    - Turn on **Send on finish** to send the recording immediately without sending your draft.
+    - Play, transcribe or remove clips before sending. Slow uploads no longer cut into the time available for transcription.
+    - Submitted recordings stay on the Pi host for 7 days by default. Change **Keep recordings (days)** to adjust retention.
+
+  - **@howaboua/pi-shepherdr**:
+
+    Pi now loads precompiled, minified JavaScript from npm instead of transpiling TypeScript at startup.
+
+    - Shepherdr can read saved Board memberships and child routes in sessions that still contain older `/root` references.
+    - Shepherdr now directs Pi to use Herdr Core for non-Pi agents, including when a message targets one through `agents`.
+
 ## 0.0.118
 
 - Bundled updates:

@@ -4,11 +4,12 @@ Compare the released Pi provider with OpenAI Codex before changing the adapter. 
 
 ## Reference points
 
-Last compared on 2026-12-11. Each Codex revision covers the named area, not the whole client.
+Last compared on 2026-12-15. Each Codex revision covers the named area, not the whole client.
 
 | Area | Reference |
 | --- | --- |
 | Pi SDK and stock transport | Published Pi `1.10.0`, `pi-ai/dist/api/openai-codex-responses.js` |
+| Startup prewarming | Codex [`d6c8ee3f93`](https://github.com/openai/codex/tree/d6c8ee3f93/codex-rs), `core/src/session/startup_prewarm.rs`. [#67074](https://github.com/openai/codex/pull/67074) lets a turn claim an in-flight handshake and skip an uncommitted empty warmup. Stock Pi connects on request. Our opt-in startup path opens only the socket for up to 2 minutes. The first prompt can claim it mid-handshake. Ordinary non-generating warmup still uses the exact request after Pi finishes all prompt and provider hooks. |
 | Models and audio | Codex [`47d18eb490`](https://github.com/openai/codex/tree/47d18eb490/codex-rs), `models-manager/models.json`, `core/src/compact_audio.rs` and its retry module |
 | Persistent | Codex [`rust-v0.177.1`](https://github.com/openai/codex/tree/rust-v0.177.1/codex-rs) at `68bee04c62`, `protocol/src/openai_models/reasoning_effort.rs`, `core/src/session/time_reminder.rs`, `core/src/context/world_state/persistent_mode.rs` and `core/src/tools/handlers/sleep.rs` |
 | Transport recovery | Codex [`68a2a735ea`](https://github.com/openai/codex/tree/68a2a735ea/codex-rs), `core/src/{client,responses_retry}.rs`, `protocol/src/error.rs`, `codex-api/src/{api_bridge,sse/responses_error}.rs` |
@@ -21,6 +22,7 @@ On each sync, compare [our provider](src/providers/openai-codex-custom-provider.
 - Compare the authenticated Codex catalogue with Pi's model entries and the [Lite allowlist](src/providers/openai-codex/responses-lite-model.ts). Check `use_responses_lite`, live effort updates, supported levels, context limits and tier pricing. Pi does not expose every flag. Avoid a startup catalogue fetch just to select Lite.
 - GPT-6.3 Astra defaults to 272k context in Codex, with an 872k maximum. Preserve explicit Pi window overrides. Use Fast rather than Ultrafast. Pi's selector ends at Max. Codex Ultra includes delegation policy.
 - Only offer Off when the model advertises it. On models with live effort updates, preserve the initial request effort and replay changes in chronological order. Do not also apply Pi's reasoning replay.
+- Pi counts reasoning drops by transformation and displays each distinct reason once. Unlike stock Pi, [stream completion](src/providers/openai-responses/stream/completion.ts) saves only the type for each removal and the first occurrence of each reason. Aggregating entries would undercount drops.
 
 ### Persistent on GPT-6.3 Astra
 
@@ -53,13 +55,15 @@ Prepare Lite images after Pi's payload hooks. Limit the longest side to 6,000 pi
 
 Pi's user and tool content types carry text and images. Only advertise audio on streams the provider owns. Tools store clips and positions in `details.codexAudio`. Project them to `input_audio` for generation and native compaction without putting base64 in prompt text.
 
+Pi Live Voice keeps user recordings on the Pi host. Resolve its draft markers only in user messages to GPT-6.3 Astra on Codex. Check clip sizes before reading the recordings. Restore the markers in the retained V2 window by occurrence, since distinct clips can have identical audio. An expired marker must not recover audio from a previous request.
+
 Pi lacks Codex history sequence numbers. Use assistant answers and tool calls to distinguish previously sampled clips from new recordings. Only a combined-size rejection before output can trigger up to three retries with less historical audio. Resend the revised history without a WebSocket continuation.
 
 **Intentional difference from [Codex](https://github.com/openai/codex/blob/42a0f2f3ca/codex-rs/core/src/compact_audio.rs):** ordinary turns favour recent clips, but V2 compaction removes the newest eligible clips first to preserve a longer cacheable prefix. Apply that order to both the 64 MiB decoded budget and retries. Protect unsampled recordings, keep encrypted reasoning before the first removal and build the retained window from the accepted input.
 
 ## WebSockets and prompt caching
 
-- Honour Pi's transport selection. Plain WebSocket does not imply cached continuation. A handshake may overlap payload rewrites, but revalidate the endpoint, credentials, account, proxy and headers before handoff. Warm up with `generate: false` only from the final prepared request.
+- Honour Pi's transport selection. Plain WebSocket does not imply cached continuation. Once Pi admits a user prompt, a cold session can open an isolated WebSocket while hooks run. Revalidate the endpoint, credentials, account, proxy and headers (including session affinity) before handoff. Warm up with `generate: false` only from the final prepared request.
 - For `previous_response_id`, compare request settings, including model and top-level reasoning, then the prior input and raw completed output items. [Continuation matching](src/providers/openai-codex/websocket-continuation.ts) handles transport metadata, equivalent serialisations and pending tool outputs. A socket loss requires a full request but does not erase canonical history. Tree navigation resets the baseline.
 - Keep `prompt_cache_key` stable within a session. A bound relationship can share affinity on cached turns and native checkpoints, not one-off summaries. `cacheRetention: "none"` suppresses implicit affinity, prewarm and continuation without disturbing an existing cached session.
 - Opt-in generated keepalive uses an isolated socket and the last finalised request prefix, without appending the latest assistant output. It must never advance the main continuation.
@@ -82,8 +86,10 @@ Pi owns compaction timing, the checkpoint entry and fallback summarisation. Use 
 
 1. Apply context projections first. Start with the full active transcript. Later checkpoints use the prior opaque item and its surviving tail. Remove orphan outputs and trim only a contiguous tail.
 2. Preserve effective instructions, tools, cache affinity, reasoning, tier and text options. Merge the `remote_compaction_v2` feature header and append `compaction_trigger` last.
-3. Require a completed stream with exactly one canonical encrypted compaction item. Retain the newest real user messages within the shared approximate 64k-token budget. Exclude injected context from that allowance.
+3. Require a completed stream with exactly one canonical encrypted compaction item. Retain the newest real user messages within the configured token budget (64k by default). Exclude injected context from that allowance.
 4. Clear continuation after success. Check replay through a second compaction and a model transition.
+
+Pi converts custom messages to user messages. For compaction only, [request provenance](src/adapter/replay/request-provenance.ts) tracks transient text from the context hook through serialization. If the evidence is lost, compare the entire item. Never infer origin from text or relax live continuation checks.
 
 ## Verification after a material sync
 

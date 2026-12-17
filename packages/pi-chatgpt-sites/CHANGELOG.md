@@ -1,5 +1,17 @@
 # @howaboua/pi-chatgpt-sites
 
+## 0.0.11
+
+- Sites reuses its connection across calls in a Pi session. A failed save no longer triggers a retry that could repeat changes already applied.
+
+## 0.0.10
+
+- The npm package now ships minified JavaScript to reduce download size.
+
+  When Git rejects a Site source push because the remote branch has changed, Pi now tells you to reconcile the changes instead of retrying authentication.
+
+  Sites guides now show how to look up action parameters and retry a failed deployment without saving the same version again.
+
 ## 0.0.9
 
 - Updated Code Mode integration for Codex Conversion 5.3 and removed duplicate discovery text from prompts.

@@ -16,7 +16,8 @@ Choose the actual strength, conditions and authority; do not mechanically capita
 Local conventions:
 
 - Start tool-specific standing guidance with `tool_name: concise guidance`, not "Use tool_name to..." framing.
-- Use telegraphic prose for repository `AGENTS.md` and compact/GPT-mode guidance; preserve normal-mode prose.
+- Telegraphic prose by default for repository `AGENTS.md` and all agent-facing tool copy. Preserve syntax, conditions and authority boundaries.
+- Follow explicit prose settings at the source. Wrappers preserve supplied wording. Keep setting names and exceptions in the owning component's guidance.
 - Default to general-purpose assistance and scope coding assumptions to coding tasks. Use tools for agents and one routed slash command by default for users.
 - Pi tool callbacks may need explicit native `Static` annotations.
 
@@ -48,3 +49,5 @@ For changes to schema shape, registration, prompt assembly, routing, or provider
 - Check affected model-visible results and run the owning package's relevant checks.
 
 Measure schema and prompt text separately. Label source proxies as proxies, not emitted-payload or task-cost savings. Delete temporary captures and probes after validation.
+
+For nested tool results, measure the saved JSONL row with many calls and minimal outer output. Per-trace limits multiply across a cell, and `wait` can save the same traces again. Check live `tool_result` consumers before reducing `details`, then reopen the session and verify failure visibility and media references. A working live renderer does not prove the saved result is usable.

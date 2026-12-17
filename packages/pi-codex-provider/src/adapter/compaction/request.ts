@@ -30,9 +30,14 @@ import type { ProviderState } from "../state.ts";
 import type { ToolkitToolLayout } from "../../extension/tool-layout.ts";
 import { resolveFastModeServiceTier } from "../activation/fast-mode.ts";
 import { getCompactionTools } from "./tool-declarations.ts";
-import { resolveCanonicalCompactionPromptInput } from "../../providers/openai-codex/session-continuity.ts";
-import { supportsAudioInput } from "@howaboua/pi-codex-wire/audio";
-import { prepareRequestAudioInput } from "../../providers/openai-codex/audio-input.ts";
+import {
+	clampCodexReasoningEffort,
+	clampOpenAIPromptCacheKey,
+} from "../../providers/openai-codex/request-limits.ts";
+import {
+	hasCanonicalSession,
+	resolveCanonicalCompactionPromptInput,
+} from "../../providers/openai-codex/session-continuity.ts";
 import { prepareResponsesLiteConversationInput } from "../../providers/openai-codex/responses-lite.ts";
 import { codexReasoningUpdates } from "../reasoning-updates.ts";
 import { isPersistent, supportsPersistent } from "../../persistent/state.ts";
@@ -71,30 +76,6 @@ function buildCompactionReasoning(
 			? clampCodexReasoningEffort(compactionTargetModel.id, rawEffort)
 			: rawEffort;
 	return effort === null ? undefined : { effort, summary: "auto" };
-}
-
-function clampCodexReasoningEffort(modelId: string, effort: string): string {
-	const id = modelId.includes("/")
-		? (modelId.split("/").pop() ?? modelId)
-		: modelId;
-	const gpt5MinorMatch = /^gpt-5\.(\d+)/.exec(id);
-	const gpt5Minor = gpt5MinorMatch
-		? Number.parseInt(gpt5MinorMatch[1]!, 10)
-		: undefined;
-	if (gpt5Minor !== undefined && gpt5Minor >= 2 && effort === "minimal")
-		return "low";
-	if (id === "gpt-5.1" && effort === "xhigh") return "high";
-	if (id === "gpt-5.1-codex-mini")
-		return effort === "high" || effort === "xhigh" ? "high" : "medium";
-	return effort;
-}
-
-const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64;
-
-function clampOpenAIPromptCacheKey(key: string): string {
-	const chars = Array.from(key);
-	if (chars.length <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH) return key;
-	return chars.slice(0, OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH).join("");
 }
 
 export function buildCompactionRequestOptions(
@@ -222,15 +203,13 @@ export async function resolveCanonicalCompactionReplay(args: {
 	sessionId: string;
 	model: Model<Api>;
 	identity?: { url: string; accountId: string } | undefined;
-	reconstructedInput: readonly ResponsesInputItem[];
+	prepareSamplingInput: () => ResponsesInputItem[];
 }) {
+	if (!hasCanonicalSession(args.sessionId))
+		return { decision: "no_state" as const };
 	// Match the last sampling request under its original policy. Reversing
 	// admission before validation could resurrect clips it already omitted.
-	const samplingInput = prepareRequestAudioInput(
-		args.reconstructedInput,
-		supportsAudioInput(args.model),
-		"response",
-	);
+	const samplingInput = args.prepareSamplingInput();
 	const reconstructedInput =
 		args.responsesFormat === "responses-lite"
 			? await prepareResponsesLiteConversationInput(

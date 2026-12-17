@@ -22,6 +22,7 @@ import {
 	rewriteCodexProviderRequest,
 } from "../adapter/provider-request.ts";
 import {
+	flushCodexUsageRecording,
 	recordCodexProxyMessage,
 	recordCodexSpend,
 } from "../codex-usage/ledger-store.ts";
@@ -29,6 +30,7 @@ import { createCodexReserveController } from "../codex-usage/reserve.ts";
 import { registerToolAudioHost } from "@howaboua/pi-codex-wire/audio";
 import { registerDeveloperMessageHost } from "@howaboua/pi-codex-wire/developer-delivery";
 import { registerOpenAICodexCustomProvider } from "../providers/openai-codex-custom-provider.ts";
+import { supportsVoiceAttachments } from "../providers/openai-codex/voice-attachments.ts";
 import { registerPersistentCommand } from "../persistent/command.ts";
 import { createResponsesProviderOverlay } from "../providers/responses-provider-overlay.ts";
 import { registerDeveloperMessageRenderer } from "../ui/developer-message-renderer.ts";
@@ -68,6 +70,7 @@ export function registerCodexProvider(pi: ExtensionAPI): void {
 			turnState: state.codexTurnState,
 			getDiagnostics: (sessionId) => diagnostics.sink({ sessionId }),
 			beforeRequestSend: transport.beforeRequestSend,
+			takePromptHandshake: transport.promptHandshake.take,
 			recordUsage: recordCodexSpend,
 		},
 	);
@@ -85,6 +88,11 @@ export function registerCodexProvider(pi: ExtensionAPI): void {
 		!!ctx.model &&
 		policy(ctx.model).codexTransport &&
 		ownsCodexTransport(ctx.model.provider, ctx);
+	const ownsRequestSerialization = (ctx: ExtensionContext) =>
+		ownsActiveCodexTransport(ctx) ||
+		(ctx.model?.api === "openai-responses" &&
+			policy(ctx.model).responsesFormat === "responses-lite" &&
+			overlay.handlesApi(ctx.model.provider, "openai-responses"));
 	const status = createCodexProviderStatus(state);
 	const reserve = createCodexReserveController(
 		pi,
@@ -94,20 +102,33 @@ export function registerCodexProvider(pi: ExtensionAPI): void {
 	);
 	const compaction = createCodexCompactionLifecycle(pi, {
 		state,
+		ownsActiveCodexTransport,
 		...transport,
 	});
 	const off = [
+		pi.events.on("pi-codex-provider:native-audio:v1", (value) => {
+			const request = value as
+				| { model?: ExtensionContext["model"]; accept?: unknown }
+				| undefined;
+			const model = request?.model;
+			if (
+				model &&
+				activeSession &&
+				supportsVoiceAttachments(model) &&
+				ownsCodexTransport(model.provider, activeSession) &&
+				typeof request.accept === "function"
+			)
+				request.accept();
+		}),
 		registerCodexAgentRelationships(pi),
-		registerDeveloperContextHooks(pi, runtime, ownsActiveCodexTransport),
-		registerToolCapabilities(pi, state, ownsCodexTransport),
-		registerToolAudioHost(
+		registerDeveloperContextHooks(
 			pi,
-			(ctx) =>
-				ownsActiveCodexTransport(ctx) ||
-				(ctx.model?.api === "openai-responses" &&
-					policy(ctx.model).responsesFormat === "responses-lite" &&
-					overlay.handlesApi(ctx.model.provider, "openai-responses")),
+			runtime,
+			ownsActiveCodexTransport,
+			ownsRequestSerialization,
 		),
+		registerToolCapabilities(pi, state, ownsCodexTransport),
+		registerToolAudioHost(pi, ownsRequestSerialization),
 	];
 
 	const readConfig = (ctx: ExtensionContext) =>
@@ -120,6 +141,8 @@ export function registerCodexProvider(pi: ExtensionAPI): void {
 		const previous = state.config;
 		state.config = config;
 		overlay.applyConfig(config, ctx.modelRegistry);
+		if (!config.openai.intelligentPrewarming)
+			transport.promptHandshake.cancelStartup();
 		if (transportConfigChanged(previous, config)) {
 			transport.resetTransport(ctx.sessionManager.getSessionId());
 		} else if (
@@ -164,6 +187,11 @@ export function registerCodexProvider(pi: ExtensionAPI): void {
 			pi.setThinkingLevel("off");
 		state.developerMessages.clear();
 		await runtime.configureDiagnostics(ctx);
+		if (
+			state.config.openai.intelligentPrewarming &&
+			ownsActiveCodexTransport(ctx)
+		)
+			transport.promptHandshake.start(ctx, "startup");
 		void status.refresh(ctx);
 	});
 	registerDeveloperMessageHost(pi, {
@@ -198,7 +226,7 @@ export function registerCodexProvider(pi: ExtensionAPI): void {
 			)
 				pi.unregisterProvider(provider.id);
 		} finally {
-			await diagnostics.shutdown();
+			await Promise.all([diagnostics.shutdown(), flushCodexUsageRecording()]);
 		}
 	});
 	const beforeStart = async (ctx: ExtensionContext) => {
@@ -230,9 +258,14 @@ export function registerCodexProvider(pi: ExtensionAPI): void {
 			request.settled = settled;
 		}),
 	);
-	pi.on("before_agent_start", (_event, ctx) =>
-		hasToolkitTurnHost(pi) ? undefined : beforeStart(ctx),
-	);
+	pi.on("before_agent_start", (event, ctx) => {
+		// Pi has admitted the run and already marked it busy. Queued input
+		// does not reach this hook until it starts its own run.
+		if (event.messageType === "user" && ownsActiveCodexTransport(ctx))
+			transport.promptHandshake.start(ctx, "prompt");
+		else transport.promptHandshake.cancel();
+		return hasToolkitTurnHost(pi) ? undefined : beforeStart(ctx);
+	});
 	pi.on("agent_start", (_event, ctx) => {
 		transport.cancelCacheKeepalive();
 		transport.prepareTurn(ctx);

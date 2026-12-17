@@ -1,6 +1,6 @@
 {
   "name": "@howaboua/pi-pet",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "Animated companions for GipPity Remote.",
   "license": "MIT",
   "repository": {
@@ -55,13 +55,13 @@
     "pet:prepare": "node dist/authoring/prepare.mjs",
     "pet:rebuild": "node dist/authoring/rebuild.mjs",
     "pet:validate": "node dist/authoring/validate.mjs",
-    "typecheck": "tsrs --noEmit",
+    "typecheck": "tsrs --noEmit --fast",
     "lint": "bun run format:check && oxlint --type-aware && bun run lint:html && bun run lint:css",
     "lint:fix": "oxfmt --write '**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,json,jsonc,json5,css}' && oxlint --type-aware --fix",
     "lint:strict": "bun run lint",
     "knip": "knip",
     "deadcode": "knip",
-    "ai:check": "bun run lint && tsrs --noEmit --noCheck && knip && bun run build",
+    "ai:check": "bun run lint && tsrs --noEmit --fast --noCheck && knip && bun run build",
     "ai:check:strict": "bun run lint:strict && bun run typecheck && knip && bun run build",
     "check": "bun run ai:check:strict",
     "prepack": "bun run check",
@@ -75,10 +75,10 @@
   },
   "packageManager": "bun@1.4.2",
   "peerDependencies": {
-    "@howaboua/pi-live-voice": ">=0.1.2",
+    "@howaboua/pi-live-voice": ">=0.1.4",
     "@earendil-works/pi-coding-agent": ">=1.10.0",
     "@earendil-works/pi-tui": ">=1.10.0",
-    "@howaboua/pi-codex-conversion": ">=5.4.1"
+    "@howaboua/pi-codex-conversion": ">=5.5.0"
   },
   "peerDependenciesMeta": {
     "@howaboua/pi-live-voice": {
@@ -95,7 +95,7 @@
     "electron": "44.10.2",
     "knip": "6.48.0",
     "typescript": "7.0.2",
-    "@howaboua/pi-codex-conversion": "5.4.1",
+    "@howaboua/pi-codex-conversion": "5.5.0",
     "oxfmt": "0.79.0",
     "tsrs": "7.1.0-beta.tsrs5",
     "oxlint": "1.94.0",

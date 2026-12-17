@@ -1,5 +1,29 @@
 # Changelog
 
+## 5.5.0
+
+- **Breaking:** Use `/pcc` instead of `/codex`. Existing subcommands are unchanged.
+- Added **Psychoscript Code** for confined JavaScript and **Psychoscript Notebook** for TypeScript syntax without type checking. Both require Node.js 24+ or Bun 1.4+ and the optional `psychoscript` package. VM Code remains the default.
+- Compare execution modes in `/pcc` → **General**. An unsupported saved mode stays selected but inactive until you upgrade or choose another mode.
+- Both Psychoscript modes move large idle bindings to disk. The notebook adds checkpoints and concurrent isolated cells. Resetting it leaves shared data on disk for other sessions.
+- If a Psychoscript checkpoint fails to load, execution stops without overwriting it. Reset the notebook or load a working profile or recovery candidate to resume.
+- TS Notebook now captures changes between cells and retries failed checkpoint writes. VM Code no longer leaks worker memory or spins on promises that never settle.
+- Foreground commands no longer wait behind idle background sessions. Shell input arrives in order, cancellation works during startup and results flag dropped output.
+- With **Compact system prompt** enabled, background shells started in one cell share one short notice.
+- Large audio files and patch previews load faster. Large edits no longer fail when the combined file versions exceed the `apply_patch` output buffer.
+- Local checkouts skip the startup npm check. Long sessions spend less time redrawing tool traces and shell status. Expanding an old patch shows the original preview.
+
+## 5.4.3
+
+- Updated package dependencies.
+
+## 5.4.2
+
+- Fixed a startup failure in extensions such as Browser and Sandbox when they load the Code Mode adapter outside Pi’s module loader. The npm package now ships minified JavaScript.
+- Code Mode now saves previews of large nested tool calls and omits images inspected only inside a cell from saved sessions. Live tools still receive the full results, and images returned by `exec` and `wait` remain available after reopening. [Give your agent this prompt to clean up images in older sessions](https://github.com/IgorWarzocha/howaboua-agent-stuff/blob/main/docs/clean-up-code-mode-images.md).
+- In Code mode, `exec` and `wait` can now return early when Pi immediately queues your steering message in an empty queue. The cell and shell commands keep running, and their output stays available. Other nested tools may still need to finish before Pi delivers your message.
+- Auto reasoning now recommends low effort for execution and reconnaissance, higher effort when progress stalls, and a return to your minimum once the path is clear.
+
 ## 5.4.1
 
 - Fixed MCP discovery in VM Code, Code and TS Notebook. When Pi activates `codemode`, the model now sees how to list each server's tools in `exec`, even while the server connects.

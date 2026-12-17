@@ -11,6 +11,7 @@ import { CodeModeHostDelegation } from "./host-delegation.js";
 import {
 	abortError,
 	cancelOperation,
+	observeYield,
 	throwIfAborted,
 	toError,
 } from "./host-operation.js";
@@ -34,6 +35,29 @@ type HostClientOptions = {
 	renderStore?: CodeModeNestedRenderStore | undefined;
 	shutdownGraceMs?: number | undefined;
 };
+
+const wireToolCache = new WeakMap<
+	CodeModeToolDefinition[],
+	{
+		wire: ReturnType<typeof toWireToolDefinition>[];
+		map: Map<string, CodeModeToolDefinition>;
+	}
+>();
+
+function getPreparedTools(tools: CodeModeToolDefinition[]): {
+	wire: ReturnType<typeof toWireToolDefinition>[];
+	map: Map<string, CodeModeToolDefinition>;
+} {
+	let cached = wireToolCache.get(tools);
+	if (!cached) {
+		cached = {
+			wire: tools.map(toWireToolDefinition),
+			map: new Map(tools.map((tool) => [tool.name, tool])),
+		};
+		wireToolCache.set(tools, cached);
+	}
+	return cached;
+}
 
 export class CodeModeHostClient {
 	private readonly tools: Map<string, CodeModeToolDefinition>;
@@ -81,7 +105,7 @@ export class CodeModeHostClient {
 		const id = this.session.nextRequestId();
 		const initial = this.session.expectInitial(id);
 		void initial.catch(() => undefined);
-		const toolSet = new Map(tools.map((tool) => [tool.name, tool]));
+		const preparedTools = getPreparedTools(tools);
 		const started = this.session.requestWithId(
 			id,
 			{
@@ -89,7 +113,7 @@ export class CodeModeHostClient {
 				sessionId: this.session.id,
 				request: {
 					tool_call_id: `exec-${id}`,
-					enabled_tools: tools.map(toWireToolDefinition),
+					enabled_tools: preparedTools.wire,
 					source: scopeAllToolsToListed(
 						withContentOutput(
 							withMissingMcpToolRecovery(withCommandOutput(code, tools), tools),
@@ -100,7 +124,13 @@ export class CodeModeHostClient {
 					max_output_tokens: maxOutputTokens,
 				},
 			},
-			(value) => this.delegation.bindResponse(value, context, toolSet),
+			(value) =>
+				this.delegation.bindResponse(value, context, preparedTools.map),
+		);
+		const stopObserving = observeYield(
+			this.session,
+			id,
+			context.piToolScope?.yieldSignal,
 		);
 		let cellId: string | undefined;
 		const abort = () => {
@@ -143,6 +173,7 @@ export class CodeModeHostClient {
 			throwIfAborted(signal);
 			throw error;
 		} finally {
+			stopObserving();
 			signal?.removeEventListener("abort", abort);
 		}
 	}
@@ -160,6 +191,7 @@ export class CodeModeHostClient {
 			this.delegation.isBlocked(current.cellId)
 		) {
 			await this.delegation.waitUntilUnblocked(current.cellId, signal);
+			if (context.piToolScope?.yieldSignal.aborted) break;
 			current = await this.cells.waitRaw(
 				current.cellId,
 				yieldTimeMs,

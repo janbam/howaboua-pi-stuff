@@ -2,6 +2,7 @@ import type {
 	ExtensionAPI,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { isCodeBindingsExecutionMode } from "../adapter/activation/execution-mode.ts";
 import {
 	isAdapterRuntime,
 	resolveAdapterRuntimePlanForState,
@@ -140,7 +141,7 @@ export function registerCodexEvents(
 			typeof event.details === "object" &&
 			"vmReset" in event.details &&
 			event.details.vmReset === true &&
-			state.bindingStatus?.kind === "vm"
+			isCodeBindingsExecutionMode(state.bindingStatus?.kind)
 		)
 			state.bindingStatus = undefined;
 	});

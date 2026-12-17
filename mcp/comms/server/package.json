@@ -1,6 +1,6 @@
 {
   "name": "@howaboua/agent-comms",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Always-on Agent Comms server (Board + Notes), CLI, MCP server, session hooks, setup wizard and Web UI",
   "type": "module",
   "license": "MIT",
@@ -54,14 +54,14 @@
     "check": "bun run lint && bun run typecheck",
     "lint": "bun run format:check && oxlint --type-aware",
     "format:check": "oxfmt --check 'src/**/*.ts' 'web/**/*.js' 'scripts/**/*.mjs' '*.json'",
-    "typecheck": "tsrs --noEmit",
+    "typecheck": "tsrs --noEmit --fast",
     "prepack": "bun run build",
     "pack:dry": "npm pack --dry-run"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
-    "@howaboua/agent-comms-core": "0.0.3",
+    "@howaboua/agent-comms-core": "0.0.4",
     "@modelcontextprotocol/sdk": "1.32.2"
   },
   "devDependencies": {

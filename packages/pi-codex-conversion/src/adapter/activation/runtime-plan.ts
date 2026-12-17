@@ -5,7 +5,11 @@ import {
 	supportsViewImageInputs,
 } from "../prompt/model-support.ts";
 import type { CodexConversionConfig } from "./config.ts";
-import type { ExecutionMode } from "./execution-mode.ts";
+import {
+	executionModeIssue,
+	isNotebookExecutionMode,
+	type ExecutionMode,
+} from "./execution-mode.ts";
 import { getModelScopeOverride } from "./model-scope.ts";
 import type { AdapterState } from "./state.ts";
 import {
@@ -25,6 +29,7 @@ interface RuntimePlanBase {
 export interface InactiveRuntimePlan extends RuntimePlanBase {
 	kind: "inactive";
 	missingToolNames?: string[];
+	modeIssue?: string;
 	/** Selected standalone tools, without the execution host or prompt conversion. */
 	toolNames: string[];
 	autoReasoning: false;
@@ -89,6 +94,16 @@ export function resolveAdapterRuntimePlan(
 		}
 		return { ...base, kind: "inactive", toolNames, autoReasoning: false };
 	}
+	// An unavailable execution runtime disables the whole toolkit, like missing tools.
+	const modeIssue = executionModeIssue(kind);
+	if (modeIssue)
+		return {
+			...base,
+			kind: "inactive",
+			toolNames: [],
+			autoReasoning: false,
+			modeIssue,
+		};
 	const supportsMidConvoEffort = Boolean(
 		(model.compat as { supportsMidConvoEffort?: boolean } | undefined)
 			?.supportsMidConvoEffort,
@@ -96,7 +111,11 @@ export function resolveAdapterRuntimePlan(
 	return {
 		...base,
 		kind,
-		toolNames: [...(kind === "ts" ? TS_NOTEBOOK_TOOL_NAMES : EXEC_TOOL_NAMES)],
+		toolNames: [
+			...(isNotebookExecutionMode(kind)
+				? TS_NOTEBOOK_TOOL_NAMES
+				: EXEC_TOOL_NAMES),
+		],
 		nestedToolNames: NESTED_ADAPTER_TOOL_NAMES,
 		autoReasoning:
 			config.tools.autoReasoning && model.reasoning && supportsMidConvoEffort,

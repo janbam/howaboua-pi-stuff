@@ -18,5 +18,5 @@
 
 ## Validation & versioning commands
 
-- During editing, run focused package checks. After committing, run `bun run check:changed` (which inspects committed branch changes, not working edits) and `bun run changeset:check`. Run the umbrella gate once after a dependent batch converges.
+- During editing, run focused package checks. Let the pre-push hook run the full gate once. Without a push, run `bun run changeset:check` and `bun run check:all` after committing. The changeset check compares committed trees. GitHub runs the full gate again on the versioned release, not on each PR or merge.
 - Before inspecting a release plan, run `bun run changeset:aggregates` and use `bun run version-packages` rather than raw Changesets versioning. Do not activate unrelated deferred packages merely to consolidate notes.

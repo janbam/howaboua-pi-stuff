@@ -11,6 +11,7 @@ import {
 	str,
 	type Static,
 } from "@earendil-works/pi-schema";
+import { isNotebookExecutionMode } from "../../adapter/activation/execution-mode.ts";
 import { hasToolAudioHost } from "@howaboua/pi-codex-wire/audio";
 import { getExperimentalToolSampling } from "../tool-sampling.ts";
 import {
@@ -94,7 +95,7 @@ export function registerPublicCodeModeTools(
 			toolSnippets: Record<string, string>,
 		) => {
 			const kind = runtime.executionKind(context);
-			const notebook = kind === "ts";
+			const notebook = isNotebookExecutionMode(kind);
 			const language = notebook ? "TypeScript" : "JavaScript";
 			const description = execDescription(kind, hasToolAudioHost(pi, context));
 			const executionMode = notebook ? "parallel" : "sequential";
@@ -155,6 +156,8 @@ function createExecTool(
 			tracker.start(id);
 			const piToolScope = new PiToolCallScope(ctx, signal);
 			try {
+				if (runtime.executionKind(ctx) === "code")
+					piToolScope.observeSteering(pi);
 				const tools = runtime.collectTools(ctx);
 				const guard = tools.some(
 					(tool) => "invoke" in tool && tool.opaqueResult,
@@ -190,7 +193,11 @@ function createExecTool(
 				const visible = runtime.deliverOpaqueResponse(response, id, guard);
 				await piToolScope.close();
 				tracker.finish(id, visible.kind === "yielded" ? "yielded" : "done");
-				return toCodeModeToolResult(visible, hasToolAudioHost(pi, ctx));
+				return toCodeModeToolResult(
+					visible,
+					hasToolAudioHost(pi, ctx),
+					runtime.heavySystemPromptOverwrite(ctx),
+				);
 			} catch (error) {
 				tracker.finish(id);
 				throw error;
@@ -243,6 +250,8 @@ function createWaitTool(
 			tracker.start(id);
 			const piToolScope = new PiToolCallScope(ctx, signal);
 			try {
+				if (!params.terminate && runtime.executionKind(ctx) === "code")
+					piToolScope.observeSteering(pi);
 				signal?.throwIfAborted();
 				const completed = await runtime.completedCell(params.cell_id, ctx);
 				if (completed) {
@@ -251,6 +260,7 @@ function createWaitTool(
 					return toCodeModeToolResult(
 						completed,
 						hasToolAudioHost(pi, ctx),
+						runtime.heavySystemPromptOverwrite(ctx),
 						params.max_tokens,
 					);
 				}
@@ -320,6 +330,7 @@ function createWaitTool(
 				return toCodeModeToolResult(
 					response,
 					hasToolAudioHost(pi, ctx),
+					runtime.heavySystemPromptOverwrite(ctx),
 					params.max_tokens,
 				);
 			} catch (error) {

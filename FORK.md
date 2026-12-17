@@ -5,10 +5,18 @@ Ledger of behavior carried in `janbam/howaboua-pi-stuff` that does not exist ups
 - Entry = one feature: commits/PRs, behavior, files touched. Tests and changelogs are omitted; `git show --stat <commit>` has the full list.
 - In-code divergences in shared files may carry `// FORK_MOD: <why>` comments; `rg FORK_MOD packages` lists them. Conflicts on those lines keep the fork side.
 - Upstream status is "not proposed" unless stated.
-- Upstream baseline: `@howaboua/pi-stuff@0.0.126` (`b0487bf5`). Codex Conversion 5.4.1, Codex Provider 0.1.1, Codex Wire 0.1.0, Live Voice 0.1.2, Agent Comms 0.2.0 and Shepherdr 1.1.1. Development uses the released Pi 1.10.0 SDK.
+- Upstream baseline: `@howaboua/pi-stuff@0.0.129` (`f8d64bb9`). Codex Conversion 5.5.0, Codex Provider 0.1.4, Codex Wire 0.2.0, Live Voice 0.1.4, Agent Comms 0.2.2 and Shepherdr 1.1.4. Development uses the released Pi 1.10.0 SDK.
 - Version policy: package versions follow the upstream release being merged. Fork-only changes are documented here, not in Changesets or upstream changelogs. This fork does not create versioning PRs, publish npm packages or create package releases; do not run the retained upstream release commands locally.
 
 ## Repo
+
+### Upstream 0.0.129 integration
+
+- Upstream release: `@howaboua/pi-stuff@0.0.129` (`f8d64bb9`, upstream #676), including #674 (Psychoscript execution modes, Agent Bridge moved to private MCP, Pi runtime overhead cuts). Merged with ancestry preserved.
+- Adopt upstream's `/codex` → `/pcc` command rename, lazily compiled settings validator, Psychoscript modes and runtime-issue guard, apply-patch preview caching, background-shell render cache and quota reset countdown.
+- Keep the fork's mixed and standalone tool scopes (validator accepts `codex-and-configured`, `codex-plus-extras`, `extras`), the prompt appendix flag, the session adapter switch on execution-host restarts, blank background-shell bindings, failed-patch reveal and the compact Codex status line.
+- Integration choices: an unavailable Psychoscript runtime drops a model that would get the full toolkit to an inactive plan without tools, matching the missing-tools path. Models on standalone-only paths keep their standalone tools, which never use the execution host. Failed patches reuse upstream's expanded render cache and previews.
+- Files: `packages/pi-codex-conversion/{README.md,src/adapter/activation/{activation,config-document,runtime-plan}.ts,src/extension/{register,session-lifecycle}.ts,src/tools/apply-patch/render-state.ts,src/ui/background-bash-widget.ts}`, `packages/pi-codex-provider/src/extension/status.ts`.
 
 ### Upstream 0.0.126 integration
 
@@ -148,7 +156,7 @@ OpenAI voice moved from Codex Conversion to Live Voice in upstream #639.
 ### Compact status line with 5h usage, 1-minute usage cache
 
 - Commits: `407c820`, `5edc924` (`FORK_MOD`)
-- Behavior: status line shows 5-hour usage next to weekly usage from one cached `/wham/usage` read, with shortened labels ("Codex", "Cache", no "left"). The V2 indicator and verbosity level are hidden. The usage cache lasts 1 minute.
+- Behavior: status line shows 5-hour usage next to weekly usage from one cached `/wham/usage` read, with shortened labels ("Codex", "Cache", no "left"). The V2 indicator and verbosity level are hidden. The usage cache lasts 1 minute. Upstream's reset countdown is kept as a short `↻2h` suffix instead of `, resets in 2h`.
 - Upstream status: five-hour extraction and display are upstream. Provider-specific usage and diagnostics moved from Codex Conversion to Codex Provider in upstream #639.
 - Files: `src/codex-usage/client.ts`, `src/extension/status.ts`, `src/diagnostics/{runtime.ts,AGENTS.md}`
 
@@ -197,7 +205,7 @@ Paths below are relative to `packages/pi-codex-conversion/`.
 ### Session adapter switch and `apply_patch` failure diagnostics
 
 - Commits: `352af15` (PR #15), `a563eca` (changeset restore); `FORK_MOD` in tests
-- Behavior: the session-local "Adapter enabled" toggle under `/codex` General controls the toolkit, including its prompt appendix and standalone tools. The session entry restores the preference per branch. Codex Provider continues to own transport, developer-message projection and native compaction, including encrypted V2 checkpoint replay. Failed `apply_patch` results render the exact model-visible error and full rejected patch, including after resume.
+- Behavior: the session-local "Adapter enabled" toggle under `/pcc` General controls the toolkit, including its prompt appendix and standalone tools. The session entry restores the preference per branch. Codex Provider continues to own transport, developer-message projection and native compaction, including encrypted V2 checkpoint replay. Failed `apply_patch` results render the exact model-visible error and full rejected patch, including after resume.
 - Historical: through 0.0.118 the same switch unregistered the provider that Codex Conversion owned. Live-toggle guards for protected local and routed Remote Notes delivery were removed with upstream's legacy Remote mode in 4.0.5.
 - Fork-only files: `src/adapter/activation/session-state.ts`
 - Shared files: `src/adapter/activation/{runtime-plan,state}.ts`, `src/extension/{register,session-lifecycle,ui}.ts`, `src/tools/apply-patch/{render-state,tool}.ts`, `src/ui/settings/{command,screen,screen/configuration}.ts`, `README.md`.

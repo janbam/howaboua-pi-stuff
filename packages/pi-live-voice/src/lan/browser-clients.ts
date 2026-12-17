@@ -1,6 +1,9 @@
 import type { ServerResponse } from "node:http";
 import { type RawData, WebSocket } from "ws";
-import { LanVoiceBrowserConnections } from "./browser-connections.ts";
+import {
+	type LanEventConnectionOptions,
+	LanVoiceBrowserConnections,
+} from "./browser-connections.ts";
 import {
 	type LanVoiceBrowserClientsOptions,
 	LanVoiceBrowserSession,
@@ -28,8 +31,17 @@ export class LanVoiceBrowserClients {
 		this.session = new LanVoiceBrowserSession(options, this.connections);
 	}
 
-	connectEvents(clientId: string, response: ServerResponse): void {
-		this.connections.connectEvents(clientId, response, this.session.closed);
+	connectEvents(
+		clientId: string,
+		response: ServerResponse,
+		options?: LanEventConnectionOptions,
+	): void {
+		this.connections.connectEvents(
+			clientId,
+			response,
+			this.session.closed,
+			options,
+		);
 	}
 
 	connectAudio(clientId: string, socket: WebSocket): void {
@@ -67,6 +79,14 @@ export class LanVoiceBrowserClients {
 
 	broadcastControl(value: unknown): void {
 		this.connections.broadcastControl(value);
+	}
+
+	broadcastPiEvent(
+		event: string,
+		data: unknown,
+		source: "local" | "transferred",
+	): void {
+		this.connections.broadcastPiEvent(event, data, source);
 	}
 
 	takeover(token: string): Promise<void> {
@@ -184,6 +204,7 @@ export class LanVoiceBrowserClients {
 						message.mode,
 						message.takeoverToken,
 						message.playbackDrain,
+						message.nativeAudio,
 					)
 					.catch((error: unknown) => this.sendSocketError(socket, error));
 			} else if (message.type === "drained") {
@@ -196,6 +217,7 @@ export class LanVoiceBrowserClients {
 						message.draft,
 						message.revision,
 						message.selection,
+						message.sendOnFinish,
 					)
 					.catch((error: unknown) => this.sendSocketError(socket, error));
 			} else if (message.type === "release") {

@@ -1,14 +1,56 @@
 # Fork-owned changes
 
-Ledger of behavior carried in `janbam/howaboua-pi-stuff` that does not exist upstream (`IgorWarzocha/howaboua-agent-stuff`), plus retained historical fixes. Consult it when merging `upstream/main`: conflicts in the listed files must keep active fork behavior unless the entry is dropped or upstream adopted it. Mark adopted entries as historical rather than erasing the fork history.
+`janbam/howaboua-pi-stuff` is a hard fork of `IgorWarzocha/howaboua-agent-stuff` (remote `upstream`). The last full merge was upstream `@howaboua/pi-stuff@0.0.129` (`f8d64bb9`), landed as `8f088b19` (fork PR #40). Since then the fork never merges `upstream/main`. It picks individual upstream fixes instead.
+
+This ledger records the behavior the fork carries beyond that baseline, every upstream pick, and the historical integrations before the hard fork.
+
+## Upstream picks
+
+### Picked packages
+
+Only these workspaces receive upstream fixes. Pi loads the first eight; the last two are their in-repo dependencies.
+
+- `packages/pi-codex-conversion`, `packages/pi-codex-provider`, `packages/pi-ask`, `packages/pi-better-skills-tool`, `packages/pi-shepherdr`, `packages/pi-agent-comms`, `packages/pi-observatory`, `packages/pi-vent`
+- `packages/pi-codex-wire`, `mcp/comms/core`
+
+Every other workspace is frozen at the baseline. Add a workspace to this list when Pi starts loading it. Fork-owned packages (`pi-vent`, `pi-memories`) have no upstream counterpart.
+
+### What to pick
+
+- Pick: fixes for defects in picked packages that we can hit, including breakage caused by OpenAI's Codex backend and security fixes. Pi SDK compatibility counts only when we move to that Pi version ourselves.
+- Skip: architecture changes, new features, behavior or UX changes, refactors, renames, settings migrations, dependency churn, version bumps, changelogs and release metadata. Also skip fixes for code paths that only exist because of a skipped change.
+- Upstream often squashes features and fixes into one PR. Port only the fix hunks by hand, and reference the upstream commit.
+
+### Workflow
+
+1. `git fetch upstream`, then review `git log --oneline <last reviewed>..upstream/main`. Read the diffs for picked packages, not just the titles.
+2. Bring each fix over with `git cherry-pick -x <sha>` or by hand, on one `chore/upstream-picks-<date>` branch per review. Keep fork behavior where the fix collides with it.
+3. Log each pick below with the upstream commit or PR, package and outcome. Update "Last reviewed" even when nothing was picked. Note notable skipped fixes too, so they aren't re-evaluated each round.
+
+### Review log
+
+- Last reviewed upstream commit: `f8d64bb9` (baseline, Version Packages #676).
+- Picks: none yet.
+
+## Ledger conventions
 
 - Entry = one feature: commits/PRs, behavior, files touched. Tests and changelogs are omitted; `git show --stat <commit>` has the full list.
 - In-code divergences in shared files may carry `// FORK_MOD: <why>` comments; `rg FORK_MOD packages` lists them. Conflicts on those lines keep the fork side.
-- Upstream status is "not proposed" unless stated.
 - Upstream baseline: `@howaboua/pi-stuff@0.0.129` (`f8d64bb9`). Codex Conversion 5.5.0, Codex Provider 0.1.4, Codex Wire 0.2.0, Live Voice 0.1.4, Agent Comms 0.2.2 and Shepherdr 1.1.4. Development uses the released Pi 1.10.0 SDK.
-- Version policy: package versions follow the upstream release being merged. Fork-only changes are documented here, not in Changesets or upstream changelogs. This fork does not create versioning PRs, publish npm packages or create package releases; do not run the retained upstream release commands locally.
+- Version policy: package versions stay at the baseline. Fork changes and picks are documented here, not in Changesets or changelogs. This fork does not version, publish or release packages; do not run the retained upstream release commands.
+- Upstream status on entries below is "not proposed" unless stated. The "Upstream N integration" entries are history from before the hard fork.
 
 ## Repo
+
+### Hard fork CI
+
+- Behavior: a `CI` workflow checks PRs to `main` (`check:changed` against the PR base, plus fork tests) in place of upstream's pre-push hook, which also enforces changesets. `Build Codex tool binaries` rebuilds only linux-x64; other bundled platforms stay at the baseline build. Removed workflows that only serve upstream or packages Pi doesn't load: Cursor issue notifier, Release, preview publish, Herdr Voice, and the OpenAI voice and Grok audio binary builds. `check:all` no longer runs the Grok audio freshness planner: it hashes the removed workflow, and Live Voice's bundled binaries stay at the baseline.
+- Files: `package.json`, `.github/workflows/{ci,codex-tool-binaries}.yml`, removed `.github/workflows/{cursor-new-issue,release,dev-publish,herdr-voice,openai-voice-binaries,grok-audio-binaries}.yml`, `AGENTS.md`.
+
+### npm 12 `pack --json` in extension builds
+
+- Behavior: `build-pi-extension.mjs` reads both npm's array output and npm 12's package-name-keyed object output, matching the existing handling in `verify-pi-extension-artifact.mjs`. Without it, every extension artifact step in `check:changed` fails on hosts with npm 12.
+- Files: `scripts/build-pi-extension.mjs` (`FORK_MOD`).
 
 ### Upstream 0.0.129 integration
 

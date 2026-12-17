@@ -47,6 +47,11 @@ Every other workspace is frozen at the baseline. Add a workspace to this list wh
 - Behavior: a `CI` workflow checks PRs to `main` (`check:changed` against the PR base, plus fork tests) in place of upstream's pre-push hook, which also enforces changesets. `Build Codex tool binaries` rebuilds only linux-x64; other bundled platforms stay at the baseline build. Removed workflows that only serve upstream or packages Pi doesn't load: Cursor issue notifier, Release, preview publish, Herdr Voice, and the OpenAI voice and Grok audio binary builds. `check:all` no longer runs the Grok audio freshness planner: it hashes the removed workflow, and Live Voice's bundled binaries stay at the baseline.
 - Files: `package.json`, `.github/workflows/{ci,codex-tool-binaries}.yml`, removed `.github/workflows/{cursor-new-issue,release,dev-publish,herdr-voice,openai-voice-binaries,grok-audio-binaries}.yml`, `AGENTS.md`.
 
+### Fork delivery skill
+
+- Behavior: the repo-local `pi-stuff-delivery` skill describes the hard fork's flow: short-lived branches, the CI check, upstream picks and `FORK.md` upkeep. Changeset, release and admin-merge guidance is removed, along with the `pi-stuff-release-umbrella` skill. The published copies in `plugins/h-pi-stuff-stack` stay at the baseline.
+- Files: `.pi/skills/pi-stuff-delivery/SKILL.md`, removed `.pi/skills/pi-stuff-delivery/references/` and `.pi/skills/pi-stuff-release-umbrella/`.
+
 ### npm 12 `pack --json` in extension builds
 
 - Behavior: `build-pi-extension.mjs` reads both npm's array output and npm 12's package-name-keyed object output, matching the existing handling in `verify-pi-extension-artifact.mjs`. Without it, every extension artifact step in `check:changed` fails on hosts with npm 12.

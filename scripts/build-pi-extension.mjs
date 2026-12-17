@@ -93,13 +93,15 @@ function minify(output, work, modules, bins) {
 }
 
 function stageFiles(source, output, work, compile) {
-	const [pack] = JSON.parse(
+	const packed = JSON.parse(
 		execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json"], {
 			cwd: source,
 			encoding: "utf8",
 			maxBuffer: 16 * 1024 * 1024,
 		}),
 	);
+	// FORK_MOD: npm 12 keys `pack --json` results by package name; older npm returns an array.
+	const [pack] = Array.isArray(packed) ? packed : Object.values(packed ?? {});
 	const modules = [];
 	for (const { path } of pack.files) {
 		if (

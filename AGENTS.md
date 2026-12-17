@@ -1,4 +1,4 @@
-Fork policy: inherit upstream release versions. Record fork-only outcomes, files and commit or PR references in FORK.md. Preserve upstream release metadata. Do not run versioning, publishing or aggregate-release commands in the fork.
+Hard fork of `IgorWarzocha/howaboua-agent-stuff` (`upstream`), aiming for a stable, customized system. Never merge `upstream/main`. Check upstream regularly and pick only defect fixes for the packages listed under "Picked packages" in FORK.md. Skip architecture changes, new features, behaviour or UX changes, refactors, renames and release metadata, even when they bundle a fix: port just the fix by hand. FORK.md defines the pick workflow and logs fork behaviour, picks and the last reviewed upstream commit. No versioning, changesets, publishing or release commands.
 
 Generate `changelog.js` for the private Vent and Memories packages after a fresh checkout using `node scripts/build-extension-changelog.mjs packages/<package>`. On a host without AVX, use the repository's Node and TypeScript compiler paths instead of executing TypeScript through Bun.
 
@@ -18,16 +18,12 @@ Display times: minutes; keep stored/required precision. Permanent tests: delete 
 
 Defects need supported exposure, not synthetic repro/interleaving alone. Consequence vs complexity. Optional ≠ defect. Cull before recovery/compat.
 
-`dev` in place. Prior dev PR merged→verify publication→align dev with main, never merge main in. Preserve dirty/unpublished work. One source PR unless explicit split/deferral. Provisional edits local; batch validated pushes. Human/bot comments pre/post push→fix concrete in-scope findings. Push ≠ merge.
-
-Opening or updating the PR: include the whole current `dev` checkout, including earlier local work and new files. Separate independent changes by commit, not by PR. Validate and push the complete set. If anything blocks inclusion, surface it before pushing.
+Short-lived branches off `main`, one PR each, squash merge. Preserve dirty/unpublished work. Provisional edits local; batch validated pushes. Human/bot comments pre/post push→fix concrete in-scope findings. Push ≠ merge.
 
 Before calling a PR ready, compare the full base-to-head diff with open issues, including outstanding references from earlier PRs. Read the latest reporter replies on candidates. Don’t use the existing PR body as the issue list. Put `Closes #N` for resolved work and `Refs #N` with the remaining gap for partial work in the PR body. Verify with `gh pr view --json body,closingIssuesReferences` and report both lists, even when empty.
 
-Install repo hooks with `bun run hooks:install`. Push a clean checkout. Branch pushes run `changeset:check` against fresh `origin/main` and `check:all` across every workspace, packed extension and native bundle. Let the hook run once. Only for a required remote rebuild, use `NATIVE_BUILD_PENDING=codex` or `grok` on the source push. Pull the generated commit and run `bun run check:all` before merging.
+Don't install the repo hooks: `.githooks/pre-push` enforces upstream's changeset and release gate. The `CI` workflow checks PRs (changed workspaces plus fork tests); run `bun run check:changed` locally before pushing. Pushing Codex tool Rust sources to a branch makes `Build Codex tool binaries` commit fresh linux-x64 binaries to that branch. Pull that commit before merging. Other platforms stay at the upstream baseline build.
 
-On PR creation or push, start or confirm `github_watch` for the PR and separately for relevant Actions run URLs. After merge, watch Release when triggered. Read failures with `gh` and act on them. Don't poll or wait in the foreground.
+On PR creation or push, watch the PR's Actions runs. Read failures with `gh` and act on them.
 
 Amend latest unpublished commit ONLY tiny immediate behaviour-preserving fix; behaviour/approach changes or later fixes→new commit.
-
-`main` merge→Changesets→npm. Major ONLY on Igor's explicit instruction, including breaks/release. One changeset per extension with published behaviour/payload delta. Net user outcomes, breaks/migrations first. Explicit deferral→`.changesets-pending`. None for ordinary docs/tests/dependency-only. CI owns aggregates.

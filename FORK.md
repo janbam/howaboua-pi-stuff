@@ -261,5 +261,5 @@ Paths below are relative to `packages/pi-codex-conversion/`.
 
 ### Board viewer link error messages
 
-- Behavior: an unknown view token no longer always reports "expired". A token that is not 64 lowercase hex characters (e.g. a truncated paste) reports an incomplete or malformed link. A well-formed unknown token reports "expired or invalid".
+- Behavior: an unknown view token no longer always reports "expired". A token that is not 64 lowercase hex characters (e.g. a truncated paste) reports "This viewer key is invalid". A well-formed unknown token reports "expired or invalid".
 - Files: `packages/pi-agent-comms/src/board/viewer/server.ts` (`FORK_MOD`)

@@ -158,7 +158,7 @@ export async function startServer(config: ViewerConfig, key: string) {
 				// FORK_MOD: a malformed token is a copy-paste error, a well-formed unknown one is stale or wrong.
 				const error = VIEW_TOKEN_PATTERN.test(token)
 					? "This viewer link has expired or is invalid. Run /board in Pi for a new link."
-					: "This viewer link is incomplete or malformed. Copy the full link from /board in Pi.";
+					: "This viewer key is invalid. Copy the full link from /board in Pi.";
 				json(res, 401, { error });
 				return;
 			}

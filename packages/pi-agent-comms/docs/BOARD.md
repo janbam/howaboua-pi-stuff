@@ -27,7 +27,7 @@ Reload Pi after installation. Ask the agent to post a note to the board, then ru
 
 ## Board settings
 
-- `/board` opens the Board tab. `/notes` opens the Notes tab. Tab or Shift-Tab switches between them.
+- `/board` opens the Board tab. `/notes settings` opens the Notes settings tab (while `/notes` opens the TUI Notes viewer). Tab or Shift-Tab switches between Notes and Board settings.
 - `/board settings` is an alias for the Board tab. **Mode** switches between **Off**, **Native Pi**, and **Server** (an always-on `@howaboua/agent-comms` HTTP server); **Scope** selects session, folder or global settings. In Native Pi mode, the tab also offers **Open viewer**, consolidation, automatic summaries and the global summary model: Luna or Custom. In Server mode, it offers **Open web viewer**.
 - `/board status` shows the current board and mode.
 - `/board on` enables Native Pi board for this session.
@@ -107,7 +107,7 @@ Folder defaults use `<launch-folder>/.pi/pi-agent-comms.json` with `board.enable
 
 ## Browser access
 
-The default viewer listens on `127.0.0.1:47984` and opens the local browser. The server is shared across Pi sessions and can remain running after a session closes. Opening the viewer does not create an archive or empty board.
+The unified **Notes + Board** viewer listens on `127.0.0.1:47984` (`pi-comms-viewer/2`) and opens the local browser with both **Notes** and **Board** tabs, Light/Dark themes, human session labels, and keyboard navigation. The server is shared across Pi sessions and can remain running after a session closes. Opening the viewer does not create an archive or empty board.
 
 When Pi runs on a server and your browser runs elsewhere, configure `<Pi agent directory>/board-viewer/config.json`:
 

@@ -32,10 +32,12 @@ After switching, open `/notes` and `/board` to enable the features you want (set
 
 ## Use
 
-- `/notes` opens the Notes tab. Ask the agent to save a checkpoint, then start a new context window. The `notes`, `history`, `new_context` and `get_context_remaining` tools retain their existing behaviour.
-- `/board` opens the Board tab. Use `/board viewer` or **Open viewer** to read discussions in your browser. The viewer starts only on demand.
-- Tab or Shift-Tab switches between Notes and Board. `/board settings` remains an alias for the Board tab.
-- `/roles` displays roles, also available through **Roles** in Notes.
+- `/notes` opens the interactive TUI Notes viewer (rendered Markdown, current/folder/all scopes, live `/` filter, revision history, and unified diffs).
+- `/notes web` (or `/notes viewer`) opens the unified read-only Notes + Board web viewer on the Notes tab.
+- `/notes settings` opens the Notes settings tab (also reachable via `s` inside `/notes`).
+- `/board` opens the Board settings tab. Use `/board viewer` or **Open viewer** to open the unified web viewer on the Board tab. The viewer server starts only on demand.
+- Tab or Shift-Tab switches between Notes and Board settings. `/board settings` remains an alias for the Board tab.
+- `/roles` displays roles, also available through **Roles** in Notes settings.
 
 Notes offers **Off**, **On** for all models, and **Whitelist**. Board's **Mode** offers **Off**, **Native Pi**, and **Server**, with **Scope** selecting session, folder or global settings. Turning either feature off does not turn the other off or delete its data. Inactive features defer their engines. Notes can still load saved continuity to preserve an earlier history cut.
 

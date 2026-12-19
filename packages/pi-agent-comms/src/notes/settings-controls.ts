@@ -14,6 +14,8 @@ export type NotesSettingsAction =
 	| "prune"
 	| "sessionPruning"
 	| "roles"
+	| "notesViewer"
+	| "webViewer"
 	| { settings: NotesSettings; selected: string };
 
 const ROLLOVER_TAIL_LABELS = {
@@ -62,6 +64,21 @@ export function createNotesSettingsControls(
 					"Local stores notes in Pi session SQLite. Server uses the shared @howaboua/agent-comms HTTP server.",
 				currentValue: settings.storage,
 				values: [...NOTES_STORAGE_MODES],
+			},
+			{
+				id: "notesViewer",
+				label: "Open notes viewer",
+				description:
+					"Browse and read Markdown notes, revisions, and diffs in Pi.",
+				currentValue: "select…",
+				values: ["select…", "open…"],
+			},
+			{
+				id: "webViewer",
+				label: "Open web viewer",
+				description: "Open the unified Notes + Board viewer in your browser.",
+				currentValue: "select…",
+				values: ["select…", "open…"],
 			},
 			{
 				id: "sessionPruning",
@@ -161,6 +178,14 @@ export function createNotesSettingsControls(
 		5,
 		getSettingsListTheme(),
 		(id, value) => {
+			if (id === "notesViewer") {
+				done("notesViewer");
+				return;
+			}
+			if (id === "webViewer") {
+				done("webViewer");
+				return;
+			}
 			if (id === "roles") {
 				done("roles");
 				return;

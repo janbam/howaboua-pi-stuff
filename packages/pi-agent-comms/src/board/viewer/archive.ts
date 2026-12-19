@@ -222,9 +222,15 @@ export class Archive {
 		};
 	}
 
+	// FORK_MOD: expose explicit ViewContext fields and board/author IDs for unified session-label resolution.
 	index(): BoardIndex {
 		return this.readTx(() => {
-			const { databasePath: _path, ...context } = this.source;
+			const context = {
+				sessionId: this.source.sessionId,
+				sessionName: this.source.sessionName,
+				boardId: this.source.boardId,
+				folder: this.source.folder,
+			};
 			const boards: BoardSummary[] = this.all(
 				`SELECT b.board_id,b.root_session_id,b.created_at,
 				(SELECT created_at FROM posts WHERE board_id=b.board_id ORDER BY seq DESC LIMIT 1) AS last_activity,
@@ -237,6 +243,41 @@ export class Archive {
 			if (!boards.some((board) => board.id === context.boardId))
 				boards.unshift(this.syntheticCurrentBoard());
 			return { context, boards };
+		});
+	}
+
+	/** Whether this folder has any persisted Board archive data. */
+	hasData(): boolean {
+		return this.readTx(() => {
+			if (!this.db) return false;
+			const row = this.all(
+				"SELECT 1 AS ok FROM boards WHERE owner_folder=? LIMIT 1",
+				this.source.folder,
+			)[0];
+			return Boolean(row);
+		});
+	}
+
+	/** Collect distinct session and agent IDs referenced by boards in this folder. */
+	knownIdentityIds(): string[] {
+		return this.readTx(() => {
+			if (!this.db) return [];
+			const ids = new Set<string>();
+			for (const row of this.all(
+				"SELECT root_session_id FROM boards WHERE owner_folder=?",
+				this.source.folder,
+			)) {
+				ids.add(text(row, "root_session_id"));
+			}
+			for (const row of this.all(
+				`SELECT DISTINCT p.author FROM posts p
+				JOIN boards b ON b.board_id = p.board_id
+				WHERE b.owner_folder=?`,
+				this.source.folder,
+			)) {
+				ids.add(text(row, "author"));
+			}
+			return [...ids];
 		});
 	}
 

@@ -135,6 +135,97 @@ export function createNotesFeature(
 		},
 		start: ensure,
 	};
+	// FORK_MOD: launch unified web viewer (Notes tab) and TUI /notes viewer from Notes feature & settings.
+	const openWebViewer = async (
+		ctx: ExtensionCommandContext,
+		deepLink?: { sessionId?: string; path?: string },
+	) => {
+		let storageMode: "local" | "server" = "local";
+		try {
+			storageMode = (settings ?? loadNotesSettings()).storage;
+		} catch {
+			storageMode = "local";
+		}
+		if (storageMode === "server") {
+			const { resolvePiBoardServer } = await import("../board/config.js");
+			const server = resolvePiBoardServer(ctx.sessionManager.getCwd());
+			if (!server) {
+				ctx.ui.notify(
+					"Comms server is not configured. Run `agent-comms setup`.",
+					"warning",
+				);
+				return;
+			}
+			const fragment = new URLSearchParams();
+			if (server.token) fragment.set("view", server.token);
+			fragment.set("tab", "notes");
+			if (deepLink?.sessionId) fragment.set("ns", deepLink.sessionId);
+			if (deepLink?.path) fragment.set("np", deepLink.path);
+			const { openBoardUrl } = await import("../board/viewer/index.js");
+			await openBoardUrl(pi, ctx, `${server.url}/#${fragment.toString()}`);
+			return;
+		}
+		const [openedStore, { openCommsViewer }, { buildUnifiedViewerSource }] =
+			await Promise.all([
+				ensureStore(),
+				import("../board/viewer/index.js"),
+				import("../viewer-source.js"),
+			]);
+		await openCommsViewer(pi, ctx, (context, sessionName) =>
+			buildUnifiedViewerSource(context, sessionName, {
+				initialTab: "notes",
+				notesStore: openedStore,
+				...(deepLink?.sessionId
+					? { initialNoteSessionId: deepLink.sessionId }
+					: {}),
+				...(deepLink?.path ? { initialNotePath: deepLink.path } : {}),
+			}),
+		);
+	};
+	const openTuiNotes = async (ctx: ExtensionCommandContext) => {
+		let storageMode: "local" | "server" = "local";
+		try {
+			storageMode = (settings ?? loadNotesSettings()).storage;
+		} catch {
+			storageMode = "local";
+		}
+		const [
+			openedStore,
+			{ createNotesViewerDataSource, formatNonInteractiveNotes },
+			{ openNotesViewer },
+		] = await Promise.all([
+			ensureStore(),
+			import("./viewer-data.js"),
+			import("./viewer-screen.js"),
+		]);
+		const data = createNotesViewerDataSource(
+			ctx,
+			openedStore,
+			pi.getSessionName(),
+			storageMode,
+		);
+		if (!ctx.hasUI) {
+			try {
+				ctx.ui.notify(formatNonInteractiveNotes(data), "info");
+			} finally {
+				data.close();
+			}
+			return;
+		}
+		let outcome: Awaited<ReturnType<typeof openNotesViewer>>;
+		try {
+			outcome = await openNotesViewer(ctx, data, {
+				boardTab: Boolean(openSettings),
+			});
+		} finally {
+			data.close();
+		}
+		if (outcome?.kind === "web") {
+			await openWebViewer(ctx, outcome);
+		} else if (outcome?.kind === "settings") {
+			await routeSettings(ctx, outcome.tab);
+		}
+	};
 	const open = async (
 		ctx: ExtensionCommandContext,
 		initial: "notes" | "roles" = "notes",
@@ -148,6 +239,10 @@ export function createNotesFeature(
 			openedStore,
 			commsSettingsPath(),
 			Boolean(openSettings),
+			{
+				openNotesViewer: openTuiNotes,
+				openWebViewer: (cmdCtx) => openWebViewer(cmdCtx),
+			},
 		)(ctx, initial);
 	};
 	const routeSettings: OpenSettings =
@@ -199,11 +294,41 @@ export function createNotesFeature(
 		}
 		store?.close();
 	});
+	// FORK_MOD: /notes opens interactive TUI viewer; /notes web opens web viewer; /notes settings opens settings.
 	pi.registerCommand("notes", {
-		description: "Manage local notes, server storage, and context rollover",
+		description:
+			"Browse notes, open web viewer, settings, or storage [local|server]",
+		getArgumentCompletions(prefix) {
+			const options = [
+				"web",
+				"viewer",
+				"settings",
+				"storage",
+				"storage local",
+				"storage server",
+			];
+			return options
+				.filter((option) => option.startsWith(prefix))
+				.map((option) => ({ label: option, value: option }));
+		},
 		handler: async (args, ctx) => {
 			const trimmed = args.trim();
 			const [subcommand, value] = trimmed.split(/\s+/);
+			if (!trimmed) {
+				await openTuiNotes(ctx);
+				return;
+			}
+			if (subcommand === "settings" && value === undefined) {
+				await routeSettings(ctx, "notes");
+				return;
+			}
+			if (
+				(subcommand === "web" || subcommand === "viewer") &&
+				value === undefined
+			) {
+				await openWebViewer(ctx);
+				return;
+			}
 			if (subcommand === "storage") {
 				if (value === undefined && settings) {
 					ctx.ui.notify(`Notes storage: ${settings.storage}`, "info");
@@ -218,14 +343,10 @@ export function createNotesFeature(
 				ctx.ui.notify(`Notes storage set to ${value}.`, "info");
 				return;
 			}
-			if (trimmed) {
-				ctx.ui.notify(
-					"Use /notes to open settings, or /notes storage <local|server>.",
-					"info",
-				);
-				return;
-			}
-			await routeSettings(ctx, "notes");
+			ctx.ui.notify(
+				"Use /notes, /notes web, /notes settings, or /notes storage <local|server>.",
+				"info",
+			);
 		},
 	});
 	pi.registerCommand("roles", {

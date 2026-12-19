@@ -8,20 +8,24 @@ import {
 import { pathToFileURL } from "node:url";
 import { Archive } from "./archive.ts";
 import { accessKey, loadConfig, type ViewerConfig } from "./config.ts";
-import type { ViewSource } from "./contracts.ts";
+import type { NotesScope, ViewerMeta, ViewSource } from "./contracts.ts";
+import { compactFolderLabel, NotesArchive } from "./notes-archive.ts";
 import { parseSource } from "./source.ts";
 
-export const PROTOCOL = "pi-board-viewer/1";
+// FORK_MOD: unified Notes + Board viewer protocol v2 with read-only Notes APIs and loopback shutdown.
+export const PROTOCOL = "pi-comms-viewer/2";
 /** Shape of every view token minted by `/api/open`: 32 random bytes, hex-encoded. */
 const VIEW_TOKEN_PATTERN = /^[a-f0-9]{64}$/;
+/** Allow active-branch note snapshots on loopback-authenticated `/api/open`. */
+const MAX_OPEN_BODY_BYTES = 4 * 1024 * 1024;
+
 const assets = new Map<string, readonly [string, string]>([
 	["/", ["web/index.html", "text/html; charset=utf-8"]],
 	["/app.js", ["web/app.js", "text/javascript; charset=utf-8"]],
 	["/session.js", ["web/session.js", "text/javascript; charset=utf-8"]],
-	["/posts.js", ["web/posts.js", "text/javascript; charset=utf-8"]],
-	["/render.js", ["web/render.js", "text/javascript; charset=utf-8"]],
-	["/navigation.js", ["web/navigation.js", "text/javascript; charset=utf-8"]],
-	["/updates.js", ["web/updates.js", "text/javascript; charset=utf-8"]],
+	["/markdown.js", ["web/markdown.js", "text/javascript; charset=utf-8"]],
+	["/notes.js", ["web/notes.js", "text/javascript; charset=utf-8"]],
+	["/board.js", ["web/board.js", "text/javascript; charset=utf-8"]],
 	["/style.css", ["web/style.css", "text/css; charset=utf-8"]],
 	[
 		"/vendor/marked.js",
@@ -49,7 +53,8 @@ async function body(req: IncomingMessage): Promise<unknown> {
 	for await (const chunk of req) {
 		const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 		length += bytes.length;
-		if (length > 16_384) throw new Error("Viewer request is too large");
+		if (length > MAX_OPEN_BODY_BYTES)
+			throw new Error("Viewer request is too large");
 		chunks.push(bytes);
 	}
 	return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -68,10 +73,42 @@ function json(
 	res.end(JSON.stringify(value));
 }
 
+function parseNotesScope(value: string | null): NotesScope {
+	if (value === "folder" || value === "all") return value;
+	return "current";
+}
+
+function stableIdentity(source: ViewSource): string {
+	return JSON.stringify({
+		folder: source.folder,
+		databasePath: source.databasePath,
+		notesDatabasePath: source.notesDatabasePath ?? null,
+		sessionId: source.sessionId,
+		boardId: source.boardId,
+	});
+}
+
+function buildViewUrl(
+	publicUrl: string,
+	token: string,
+	source: ViewSource,
+): string {
+	const params = new URLSearchParams();
+	params.set("view", token);
+	if (source.initialTab) params.set("tab", source.initialTab);
+	if (source.initialNoteSessionId)
+		params.set("ns", source.initialNoteSessionId);
+	if (source.initialNotePath) params.set("np", source.initialNotePath);
+	return `${publicUrl}/#${params.toString()}`;
+}
+
+/** Start the unified read-only Notes + Board local HTTP viewer server. */
 export async function startServer(config: ViewerConfig, key: string) {
 	const views = new Map<string, { source: ViewSource; identity: string }>();
 	const registered = new Map<string, string>();
 	const archives = new Map<string, Archive>();
+	const notesArchives = new Map<string, NotesArchive>();
+
 	function getArchive(identity: string, source: ViewSource): Archive {
 		let archive = archives.get(identity);
 		if (!archive) {
@@ -80,6 +117,16 @@ export async function startServer(config: ViewerConfig, key: string) {
 		}
 		return archive;
 	}
+
+	function getNotesArchive(identity: string, source: ViewSource): NotesArchive {
+		let notesArchive = notesArchives.get(identity);
+		if (!notesArchive) {
+			notesArchive = new NotesArchive(source);
+			notesArchives.set(identity, notesArchive);
+		}
+		return notesArchive;
+	}
+
 	const server = createServer((req, res) => {
 		res.setHeader("Cache-Control", "no-store");
 		res.setHeader("Referrer-Policy", "no-referrer");
@@ -110,6 +157,14 @@ export async function startServer(config: ViewerConfig, key: string) {
 			}
 		}
 		archives.clear();
+		for (const notesArchive of notesArchives.values()) {
+			try {
+				notesArchive.close();
+			} catch {
+				// Best-effort close on shutdown.
+			}
+		}
+		notesArchives.clear();
 	});
 
 	async function handle(
@@ -126,6 +181,23 @@ export async function startServer(config: ViewerConfig, key: string) {
 			});
 			return;
 		}
+		if (req.method === "POST" && url.pathname === "/api/shutdown") {
+			if (
+				req.socket.remoteAddress !== "127.0.0.1" ||
+				!authenticated(req, key)
+			) {
+				json(res, 403, {
+					error: "Only the local Pi extension can shut down the viewer",
+				});
+				return;
+			}
+			json(res, 200, { ok: true });
+			setImmediate(() => {
+				server.close();
+				server.closeAllConnections();
+			});
+			return;
+		}
 		if (req.method === "POST" && url.pathname === "/api/open") {
 			// Only the local extension may register filesystem sources. View links cannot.
 			if (
@@ -133,22 +205,28 @@ export async function startServer(config: ViewerConfig, key: string) {
 				!authenticated(req, key)
 			) {
 				json(res, 403, {
-					error: "Only the local Pi extension can open a board archive",
+					error: "Only the local Pi extension can open a viewer archive",
 				});
 				return;
 			}
 			const source = parseSource(await body(req));
-			const identity = JSON.stringify(source);
+			const identity = stableIdentity(source);
 			const archive = getArchive(identity, source);
 			archive.index();
+			const notesArchive = getNotesArchive(identity, source);
+			notesArchive.updateSource({
+				sessionName: source.sessionName,
+				sessionFile: source.sessionFile ?? null,
+				branchSnapshot: source.branchSnapshot ?? null,
+			});
 			const token = registered.get(identity) ?? randomBytes(32).toString("hex");
 			registered.set(identity, token);
 			views.set(token, { source, identity });
-			json(res, 200, { url: `${config.publicUrl}/#view=${token}` });
+			json(res, 200, { url: buildViewUrl(config.publicUrl, token, source) });
 			return;
 		}
 		if (req.method !== "GET") {
-			json(res, 405, { error: "The board viewer is read-only" });
+			json(res, 405, { error: "The viewer is read-only" });
 			return;
 		}
 		if (url.pathname.startsWith("/api/")) {
@@ -157,22 +235,50 @@ export async function startServer(config: ViewerConfig, key: string) {
 			if (!view) {
 				// FORK_MOD: a malformed token is a copy-paste error, a well-formed unknown one is stale or wrong.
 				const error = VIEW_TOKEN_PATTERN.test(token)
-					? "This viewer link has expired or is invalid. Run /board in Pi for a new link."
-					: "This viewer key is invalid. Copy the full link from /board in Pi.";
+					? "This viewer link has expired or is invalid. Run /notes web or /board viewer in Pi for a new link."
+					: "This viewer key is invalid. Copy the full link from /notes web or /board viewer in Pi.";
 				json(res, 401, { error });
 				return;
 			}
 			const { source, identity } = view;
 			const archive = getArchive(identity, source);
-			const etag = `W/"v-${archive.versionToken()}"`;
+			const notesArchive = getNotesArchive(identity, source);
+
+			// Scope ETags to the relevant backing store so Board and Notes cache cleanly.
+			const isNotesRoute = url.pathname.startsWith("/api/notes/");
+			const isMetaRoute = url.pathname === "/api/meta";
+			const etag = isMetaRoute
+				? `W/"m-${archive.versionToken()}--${notesArchive.versionToken()}"`
+				: isNotesRoute
+					? `W/"n-${notesArchive.versionToken()}"`
+					: `W/"v-${archive.versionToken()}"`;
 			if (req.headers["if-none-match"] === etag) {
 				res.writeHead(304, { ETag: etag });
 				res.end();
 				return;
 			}
+
 			const board = url.searchParams.get("boardId") ?? source.boardId;
 			let result: unknown;
 			switch (url.pathname) {
+				case "/api/meta": {
+					const meta: ViewerMeta = {
+						context: {
+							sessionId: source.sessionId,
+							sessionName: source.sessionName,
+							boardId: source.boardId,
+							folder: source.folder,
+						},
+						folderLabel: compactFolderLabel(source.folder) ?? source.folder,
+						hasBoard: archive.hasData(),
+						hasNotes: notesArchive.hasData(),
+						sessionLabels: notesArchive.sessionLabelMap(
+							archive.knownIdentityIds(),
+						),
+					};
+					result = meta;
+					break;
+				}
 				case "/api/boards":
 					result = archive.index();
 					break;
@@ -189,11 +295,44 @@ export async function startServer(config: ViewerConfig, key: string) {
 						url.searchParams,
 					);
 					break;
+				case "/api/notes/sessions":
+					result = notesArchive.sessions(
+						parseNotesScope(url.searchParams.get("scope")),
+					);
+					break;
+				case "/api/notes/list":
+					result = notesArchive.list({
+						scope: parseNotesScope(url.searchParams.get("scope")),
+						sessionId: url.searchParams.get("sessionId"),
+						query: url.searchParams.get("q"),
+						includeDeleted: url.searchParams.get("includeDeleted") === "true",
+					});
+					break;
+				case "/api/notes/read":
+					result = notesArchive.read(
+						url.searchParams.get("sessionId") ?? source.sessionId,
+						url.searchParams.get("path") ?? "",
+						url.searchParams.get("revisionId"),
+					);
+					break;
+				case "/api/notes/diff":
+					result = notesArchive.diff(
+						url.searchParams.get("sessionId") ?? source.sessionId,
+						url.searchParams.get("path") ?? "",
+						url.searchParams.get("from"),
+						url.searchParams.get("to"),
+					);
+					break;
 				default:
 					json(res, 404, { error: "Unknown viewer request" });
 					return;
 			}
 			json(res, 200, result, { ETag: etag });
+			return;
+		}
+		if (url.pathname === "/favicon.ico") {
+			res.writeHead(204);
+			res.end();
 			return;
 		}
 		const asset = assets.get(url.pathname);
@@ -222,7 +361,7 @@ if (
 	const config = await loadConfig();
 	const server = await startServer(config, await accessKey());
 	console.log(
-		`Board viewer listening on ${config.host}:${config.port} (PID ${process.pid})`,
+		`Comms viewer (${PROTOCOL}) listening on ${config.host}:${config.port} (PID ${process.pid})`,
 	);
 	const stop = () => {
 		server.close();

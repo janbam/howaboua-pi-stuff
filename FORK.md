@@ -256,3 +256,10 @@ Paths below are relative to `packages/pi-codex-conversion/`.
 - Historical: through 0.0.118 the same switch unregistered the provider that Codex Conversion owned. Live-toggle guards for protected local and routed Remote Notes delivery were removed with upstream's legacy Remote mode in 4.0.5.
 - Fork-only files: `src/adapter/activation/session-state.ts`
 - Shared files: `src/adapter/activation/{runtime-plan,state}.ts`, `src/extension/{register,session-lifecycle,ui}.ts`, `src/tools/apply-patch/{render-state,tool}.ts`, `src/ui/settings/{command,screen,screen/configuration}.ts`, `README.md`.
+
+## pi-agent-comms
+
+### Board viewer link error messages
+
+- Behavior: an unknown view token no longer always reports "expired". A token that is not 64 lowercase hex characters (e.g. a truncated paste) reports "This viewer key is invalid". A well-formed unknown token reports "expired or invalid".
+- Files: `packages/pi-agent-comms/src/board/viewer/server.ts` (`FORK_MOD`)

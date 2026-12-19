@@ -12,6 +12,8 @@ import type { ViewSource } from "./contracts.ts";
 import { parseSource } from "./source.ts";
 
 export const PROTOCOL = "pi-board-viewer/1";
+/** Shape of every view token minted by `/api/open`: 32 random bytes, hex-encoded. */
+const VIEW_TOKEN_PATTERN = /^[a-f0-9]{64}$/;
 const assets = new Map<string, readonly [string, string]>([
 	["/", ["web/index.html", "text/html; charset=utf-8"]],
 	["/app.js", ["web/app.js", "text/javascript; charset=utf-8"]],
@@ -153,10 +155,11 @@ export async function startServer(config: ViewerConfig, key: string) {
 			const token = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
 			const view = views.get(token);
 			if (!view) {
-				json(res, 401, {
-					error:
-						"This viewer link has expired. Run /board in Pi for a new link.",
-				});
+				// FORK_MOD: a malformed token is a copy-paste error, a well-formed unknown one is stale or wrong.
+				const error = VIEW_TOKEN_PATTERN.test(token)
+					? "This viewer link has expired or is invalid. Run /board in Pi for a new link."
+					: "This viewer link is incomplete or malformed. Copy the full link from /board in Pi.";
+				json(res, 401, { error });
 				return;
 			}
 			const { source, identity } = view;

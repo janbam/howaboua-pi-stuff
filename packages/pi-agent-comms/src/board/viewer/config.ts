@@ -8,6 +8,8 @@ export interface ViewerConfig {
 	port: number;
 	publicUrl: string;
 	openCommand: string[] | null;
+	/** Whether browser reads need a per-view key. */
+	requireKey: boolean;
 }
 
 export function stateDirectory(): string {
@@ -19,6 +21,32 @@ export function stateDirectory(): string {
 
 function configPath(): string {
 	return join(stateDirectory(), "config.json");
+}
+
+/** Read the browser key policy from the global Comms settings. */
+// FORK_MOD: share the viewing key policy between Notes and Board.
+async function loadRequireKey(): Promise<boolean> {
+	const path = join(stateDirectory(), "..", "pi-agent-comms.json");
+	let document: unknown;
+	try {
+		document = JSON.parse(await readFile(path, "utf8"));
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT")
+			return true;
+		throw new Error(`Could not read ${path}: ${String(error)}`, {
+			cause: error,
+		});
+	}
+	if (!document || typeof document !== "object" || Array.isArray(document))
+		throw new Error(`${path}: configuration must be an object`);
+	const viewer = "viewer" in document ? document.viewer : undefined;
+	if (viewer === undefined) return true;
+	if (!viewer || typeof viewer !== "object" || Array.isArray(viewer))
+		throw new Error(`${path}: viewer must be an object`);
+	if (!("requireKey" in viewer)) return true;
+	if (typeof viewer.requireKey !== "boolean")
+		throw new Error(`${path}: viewer.requireKey must be true or false`);
+	return viewer.requireKey;
 }
 
 export async function loadConfig(): Promise<ViewerConfig> {
@@ -80,6 +108,7 @@ export async function loadConfig(): Promise<ViewerConfig> {
 		host,
 		port,
 		publicUrl: url.origin,
+		requireKey: await loadRequireKey(),
 		openCommand:
 			command === null
 				? null

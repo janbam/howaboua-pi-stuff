@@ -10,11 +10,14 @@ export interface ViewerConfig {
 	openCommand: string[] | null;
 }
 
+/** Resolve Pi's agent directory, honoring PI_CODING_AGENT_DIR like the extension host. */
+function agentDirectory(): string {
+	return process.env["PI_CODING_AGENT_DIR"] || join(homedir(), ".pi", "agent");
+}
+
+/** Directory holding the viewer server configuration, access key and logs. */
 export function stateDirectory(): string {
-	return join(
-		process.env["PI_CODING_AGENT_DIR"] || join(homedir(), ".pi", "agent"),
-		"board-viewer",
-	);
+	return join(agentDirectory(), "board-viewer");
 }
 
 function configPath(): string {
@@ -108,4 +111,36 @@ export async function accessKey(): Promise<string> {
 			"Invalid viewer access key; remove the access-key file and restart the viewer",
 		);
 	return key;
+}
+
+/**
+ * Read whether browser requests must present a viewing key.
+ *
+ * The switch lives in the global pi-agent-comms.json under `viewer.requireKey`
+ * and defaults to true to preserve the existing capability-link boundary.
+ */
+// FORK_MOD: optional browser viewing key configured through pi-agent-comms.json.
+export async function viewerKeyRequired(): Promise<boolean> {
+	const path = join(agentDirectory(), "pi-agent-comms.json");
+	let document: unknown;
+	try {
+		document = JSON.parse(await readFile(path, "utf8"));
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT")
+			return true;
+		throw new Error(`Could not read ${path}: ${String(error)}`, {
+			cause: error,
+		});
+	}
+	if (!document || typeof document !== "object" || Array.isArray(document))
+		throw new Error(`${path}: configuration must be an object`);
+	const viewer = (document as Record<string, unknown>)["viewer"];
+	if (viewer === undefined) return true;
+	if (!viewer || typeof viewer !== "object" || Array.isArray(viewer))
+		throw new Error(`${path}: viewer must be an object`);
+	const requireKey = (viewer as Record<string, unknown>)["requireKey"];
+	if (requireKey === undefined) return true;
+	if (typeof requireKey !== "boolean")
+		throw new Error(`${path}: viewer.requireKey must be true or false`);
+	return requireKey;
 }

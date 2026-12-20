@@ -1,6 +1,6 @@
 export const $ = (id) => document.getElementById(id);
 export const initialHash = new URLSearchParams(location.hash.slice(1));
-export const token = initialHash.get("view") ?? "";
+const token = initialHash.get("view") ?? "";
 
 const THEME_KEY = "pi-comms-viewer-theme";
 const UUID_PATTERN =
@@ -85,7 +85,7 @@ function rememberEtag(key, etag, data) {
 	etagCache.set(key, { etag, data });
 }
 
-/** Authenticated JSON fetch with per-URL weak ETag caching. */
+/** JSON fetch with per-URL weak ETag caching; the key is optional when the server allows it. */
 export async function api(path, params = {}) {
 	const url = new URL(path, location.origin);
 	for (const [key, value] of Object.entries(params)) {
@@ -95,7 +95,7 @@ export async function api(path, params = {}) {
 	}
 	const cacheKey = url.href;
 	const cached = etagCache.get(cacheKey);
-	const headers = { Authorization: `Bearer ${token}` };
+	const headers = token ? { Authorization: `Bearer ${token}` } : {};
 	if (cached) headers["If-None-Match"] = cached.etag;
 	const response = await fetch(url, {
 		headers,
@@ -121,7 +121,7 @@ export function isNarrowViewport() {
 	return matchMedia("(max-width: 860px)").matches;
 }
 
-/** Build a deep-link hash preserving the capability token and both tab states. */
+/** Build a deep-link hash preserving the capability token when present and both tab states. */
 export function buildHashUrl(overrides = {}) {
 	const params = new URLSearchParams();
 	if (token) params.set("view", token);

@@ -264,6 +264,11 @@ Paths below are relative to `packages/pi-codex-conversion/`.
 - Behavior: an unknown view token no longer always reports "expired". A token that is not 64 lowercase hex characters (e.g. a truncated paste) reports "This viewer key is invalid". A well-formed unknown token reports "expired or invalid".
 - Files: `packages/pi-agent-comms/src/board/viewer/server.ts` (`FORK_MOD`)
 
+### Optional web viewer key
+
+- Behavior: the global `pi-agent-comms.json` setting `viewer.requireKey` can be set to `false` to disable the browser viewing key for both Notes and Board web viewers. New links omit `view=`, tokenless requests use the most recently opened archive, and the loopback owner key still protects `/api/open` and `/api/shutdown`.
+- Files: `packages/pi-agent-comms/src/board/viewer/{config,server}.ts`, `packages/pi-agent-comms/src/board/viewer/web/{app,session}.js`, `packages/pi-agent-comms/docs/{BOARD,NOTES}.md` (`FORK_MOD`)
+
 ### Notes viewer (TUI `/notes` + unified Notes & Board web viewer)
 
 - Behavior: adds a shared read-only `NotesArchive` + line-diff engine (`src/board/viewer/{notes-archive,diff}.ts`, zero Pi SDK imports) backing both an interactive Pi TUI `/notes` Markdown viewer (`src/notes/viewer-{data,screen}.ts`) and an upgraded `pi-comms-viewer/2` unified Notes + Board web viewer (`src/board/viewer/web/`). `/notes` opens the TUI viewer directly (Current / Folder / All scopes, live `/` filter, revision picker, unified diff, raw toggle, and one-key jumps to web viewer and settings); `/notes web` (alias `/notes viewer`) opens the unified web viewer on the Notes tab; `/notes settings` opens Notes settings (with direct viewer launchers). The web viewer adds read-only `/api/meta` and `/api/notes/*` routes, loopback `POST /api/shutdown`, warm editorial Light/Dark themes, human session labels across both Notes and Board, copyable code blocks, heading outline, revision history + diff, keyboard shortcuts, and fixed narrow-viewport master/detail landing.

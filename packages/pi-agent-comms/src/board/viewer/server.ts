@@ -7,7 +7,12 @@ import {
 } from "node:http";
 import { pathToFileURL } from "node:url";
 import { Archive } from "./archive.ts";
-import { accessKey, loadConfig, type ViewerConfig } from "./config.ts";
+import {
+	accessKey,
+	loadConfig,
+	viewerKeyRequired,
+	type ViewerConfig,
+} from "./config.ts";
 import type { NotesScope, ViewerMeta, ViewSource } from "./contracts.ts";
 import { compactFolderLabel, NotesArchive } from "./notes-archive.ts";
 import { parseSource } from "./source.ts";
@@ -92,9 +97,10 @@ function buildViewUrl(
 	publicUrl: string,
 	token: string,
 	source: ViewSource,
+	includeKey: boolean,
 ): string {
 	const params = new URLSearchParams();
-	params.set("view", token);
+	if (includeKey) params.set("view", token);
 	if (source.initialTab) params.set("tab", source.initialTab);
 	if (source.initialNoteSessionId)
 		params.set("ns", source.initialNoteSessionId);
@@ -102,10 +108,25 @@ function buildViewUrl(
 	return `${publicUrl}/#${params.toString()}`;
 }
 
+function requestToken(req: IncomingMessage): string {
+	return req.headers.authorization?.replace(/^Bearer /, "") ?? "";
+}
+
+function invalidViewError(token: string): string {
+	if (!token)
+		return "This viewer link has no key. Run /notes web or /board viewer in Pi for a new link.";
+	// FORK_MOD: a malformed token is a copy-paste error, a well-formed unknown one is stale or wrong.
+	return VIEW_TOKEN_PATTERN.test(token)
+		? "This viewer link has expired or is invalid. Run /notes web or /board viewer in Pi for a new link."
+		: "This viewer key is invalid. Copy the full link from /notes web or /board viewer in Pi.";
+}
+
 /** Start the unified read-only Notes + Board local HTTP viewer server. */
 export async function startServer(config: ViewerConfig, key: string) {
-	const views = new Map<string, { source: ViewSource; identity: string }>();
+	type ViewSession = { source: ViewSource; identity: string };
+	const views = new Map<string, ViewSession>();
 	const registered = new Map<string, string>();
+	let activeView: ViewSession | undefined;
 	const archives = new Map<string, Archive>();
 	const notesArchives = new Map<string, NotesArchive>();
 
@@ -209,6 +230,7 @@ export async function startServer(config: ViewerConfig, key: string) {
 				});
 				return;
 			}
+			const requireKey = await viewerKeyRequired();
 			const source = parseSource(await body(req));
 			const identity = stableIdentity(source);
 			const archive = getArchive(identity, source);
@@ -222,8 +244,13 @@ export async function startServer(config: ViewerConfig, key: string) {
 			});
 			const token = registered.get(identity) ?? randomBytes(32).toString("hex");
 			registered.set(identity, token);
-			views.set(token, { source, identity });
-			json(res, 200, { url: buildViewUrl(config.publicUrl, token, source) });
+			const view = { source, identity };
+			views.set(token, view);
+			// Tokenless browser requests target the archive opened most recently.
+			activeView = view;
+			json(res, 200, {
+				url: buildViewUrl(config.publicUrl, token, source, requireKey),
+			});
 			return;
 		}
 		if (req.method !== "GET") {
@@ -231,14 +258,21 @@ export async function startServer(config: ViewerConfig, key: string) {
 			return;
 		}
 		if (url.pathname.startsWith("/api/")) {
-			const token = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
-			const view = views.get(token);
+			const requireKey = await viewerKeyRequired();
+			const token = requestToken(req);
+			// FORK_MOD: tokenless browser reads use the latest opened archive when the key is optional.
+			const view = requireKey
+				? views.get(token)
+				: ((token ? views.get(token) : undefined) ?? activeView);
 			if (!view) {
-				// FORK_MOD: a malformed token is a copy-paste error, a well-formed unknown one is stale or wrong.
-				const error = VIEW_TOKEN_PATTERN.test(token)
-					? "This viewer link has expired or is invalid. Run /notes web or /board viewer in Pi for a new link."
-					: "This viewer key is invalid. Copy the full link from /notes web or /board viewer in Pi.";
-				json(res, 401, { error });
+				if (requireKey) {
+					json(res, 401, { error: invalidViewError(token) });
+				} else {
+					json(res, 404, {
+						error:
+							"No viewer source is open. Run /notes web or /board viewer in Pi.",
+					});
+				}
 				return;
 			}
 			const { source, identity } = view;

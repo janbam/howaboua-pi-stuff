@@ -11,7 +11,6 @@ import {
 	syncHash,
 	syncRefreshButton,
 	toggleTheme,
-	token,
 } from "./session.js";
 
 const notes = createNotesController();
@@ -160,11 +159,6 @@ function wireGlobalControls() {
 async function start() {
 	initTheme();
 	wireGlobalControls();
-	if (!token) {
-		throw new Error(
-			"This link has no viewing key. Open the viewer again with /notes web or /board viewer.",
-		);
-	}
 
 	const meta = await api("/api/meta");
 	appState.meta = meta;

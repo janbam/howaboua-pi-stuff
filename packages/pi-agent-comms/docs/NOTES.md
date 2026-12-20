@@ -99,6 +99,8 @@ recovery keep their existing Notes settings.
 - `/notes` opens the interactive TUI Markdown viewer directly in Pi. Switch between **Current** (`1`), **This folder** (`2`), and **All sessions** (`3`), filter live with `/`, inspect revision history with `r`, toggle unified diffs with `d`, toggle raw Markdown with `m`, open the active note in the browser with `w`, or jump to Notes (`s`) and Board (`b`) settings.
 - `/notes web` (or `/notes viewer`) opens the unified read-only **Notes + Board** web viewer on the Notes tab (or the configured `@howaboua/agent-comms` server URL when **Notes storage** is set to `server`).
 
+The local web viewer requires a viewing key in its link by default. Set `viewer.requireKey` to `false` in the global `pi-agent-comms.json` to disable that key; see [Browser access](BOARD.md#browser-access).
+
 ### Notes settings
 
 `/notes settings` opens the settings panel in interactive Pi (also reachable with `s` from `/notes`, or Tab from `/board`). It shows continuity status, storage counts, quick launchers (**Open notes viewer** and **Open web viewer**), and rollover options. Changes save immediately.

@@ -6,27 +6,56 @@ const THEME_KEY = "pi-comms-viewer-theme";
 const UUID_PATTERN =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function parseNotesMode(value, hasDeepLinkNote) {
+	if (value === "all" || value === "projects" || value === "current") {
+		return value;
+	}
+	// Map legacy scope hash values cleanly to the new mode names.
+	if (value === "folder") return "projects";
+	if (hasDeepLinkNote) return "current";
+	return "all";
+}
+
+function parseInitialCurrentTarget() {
+	const cf = initialHash.get("cf");
+	if (cf) return { kind: "project", folder: cf, label: "" };
+	const cs = initialHash.get("cs") || initialHash.get("ns");
+	if (cs) return { kind: "session", sessionId: cs, label: "" };
+	return null;
+}
+
+const hasDeepLinkNote = Boolean(initialHash.get("np"));
+
 export const appState = {
 	tab: initialHash.get("tab") === "board" ? "board" : "notes",
 	meta: null,
 	sessionLabels: {},
 	notes: {
-		scope: parseScope(initialHash.get("scope")),
-		sessionId: "",
-		query: "",
+		mode: parseNotesMode(
+			initialHash.get("mode") ?? initialHash.get("scope"),
+			hasDeepLinkNote,
+		),
+		projectsSort: "alpha",
+		filters: {
+			content: initialHash.get("fc") ?? "",
+			path: initialHash.get("fp") ?? "",
+			project: initialHash.get("fproj") ?? "",
+		},
 		includeDeleted: false,
-		sessions: [],
-		counts: { current: 0, folder: 0, all: 0 },
-		items: [],
-		selectedSessionId: initialHash.get("ns") ?? "",
-		selectedPath: initialHash.get("np") ?? "",
-		selectedRevisionId: initialHash.get("rev") ?? "",
-		detail: null,
-		diff: null,
-		rawMode: false,
-		diffMode: false,
-		revisionsOpen: false,
-		outlineOpen: null,
+		currentTarget: parseInitialCurrentTarget(),
+		highlightNoteKey:
+			initialHash.get("ns") && initialHash.get("np")
+				? `${initialHash.get("ns")}\0${initialHash.get("np")}`
+				: "",
+		counts: { all: 0, projects: 0, current: 0 },
+		allLimit: 25,
+		allTotal: 0,
+		allHasMore: false,
+		allItems: [],
+		projectItems: [],
+		currentItems: [],
+		currentTotal: 0,
+		currentCompact: false,
 	},
 	board: {
 		initialized: false,
@@ -48,11 +77,6 @@ export const appState = {
 		replyPages: 1,
 	},
 };
-
-function parseScope(value) {
-	if (value === "folder" || value === "all") return value;
-	return "current";
-}
 
 let queue = Promise.resolve();
 export let busy = 0;
@@ -129,16 +153,27 @@ export function buildHashUrl(overrides = {}) {
 	const tab = overrides.tab ?? appState.tab;
 	params.set("tab", tab);
 
-	const scope = overrides.scope ?? appState.notes.scope;
-	if (scope && scope !== "current") params.set("scope", scope);
-	const ns = overrides.ns ?? appState.notes.selectedSessionId;
-	const np = overrides.np ?? appState.notes.selectedPath;
-	const rev = overrides.rev ?? appState.notes.selectedRevisionId;
-	if (ns && np) {
-		params.set("ns", ns);
-		params.set("np", np);
-		if (rev) params.set("rev", rev);
+	const mode = overrides.mode ?? appState.notes.mode;
+	if (mode && mode !== "all") params.set("mode", mode);
+
+	const target =
+		overrides.currentTarget !== undefined
+			? overrides.currentTarget
+			: appState.notes.currentTarget;
+	if (target?.kind === "project" && target.folder) {
+		params.set("cf", target.folder);
+	} else if (
+		target?.kind === "session" &&
+		target.sessionId &&
+		target.sessionId !== appState.meta?.context?.sessionId
+	) {
+		params.set("cs", target.sessionId);
 	}
+
+	const filters = appState.notes.filters;
+	if (filters.content) params.set("fc", filters.content);
+	if (filters.path) params.set("fp", filters.path);
+	if (filters.project) params.set("fproj", filters.project);
 
 	const board = overrides.board ?? appState.board.board;
 	const thread = overrides.thread ?? appState.board.thread;

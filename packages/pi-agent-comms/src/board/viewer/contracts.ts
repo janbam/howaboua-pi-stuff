@@ -152,8 +152,11 @@ export interface NotesSessionsResponse {
 export interface NoteListItem {
 	sessionId: string;
 	sessionLabel: string;
+	sessionName: string | null;
+	folder: string | null;
 	folderLabel: string | null;
 	path: string;
+	canonicalPath: string;
 	revisionId: string;
 	updatedAt: string;
 	createdAt: string;
@@ -161,6 +164,7 @@ export interface NoteListItem {
 	revisionCount: number;
 	deleted: boolean;
 	preview: string;
+	text?: string;
 	snippets?: string[];
 	matchCount?: number;
 }
@@ -170,6 +174,7 @@ export interface NotesListResponse {
 	counts: NotesScopeCounts;
 	notes: NoteListItem[];
 	total: number;
+	hasMore?: boolean;
 }
 
 export interface NoteRevisionSummary {

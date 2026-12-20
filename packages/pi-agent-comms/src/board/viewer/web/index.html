@@ -23,7 +23,7 @@
       </button>
     </nav>
     <div class="masthead-actions">
-      <button id="toggle-sidebar" class="icon-btn" type="button" title="Toggle sidebar ([)" aria-label="Toggle sidebar" aria-pressed="false">Sidebar</button>
+      <button id="toggle-sidebar" class="icon-btn" type="button" hidden title="Toggle sidebar ([)" aria-label="Toggle sidebar" aria-pressed="false">Sidebar</button>
       <button id="toggle-theme" class="icon-btn" type="button" title="Toggle theme (t)">Theme</button>
       <label class="live-toggle" title="Auto-refresh every 5 seconds">
         <input id="live" type="checkbox" checked>
@@ -38,88 +38,63 @@
   <div id="status" class="status-banner" role="status" aria-live="polite"></div>
 
   <div class="workspace-host">
-    <!-- Notes Workspace (2-pane + optional outline) -->
+    <!-- Notes Workspace (All Notes stream, Projects accordion, Current focus) -->
     <section id="notes-view" class="notes-workspace" role="tabpanel" aria-labelledby="tab-notes">
-      <aside id="notes-sidebar" class="notes-nav" aria-label="Notes navigator">
-        <div class="notes-nav-head">
-          <div class="scope-tabs" role="tablist" aria-label="Notes scope">
-            <button class="scope-btn" type="button" data-scope="current" aria-selected="true">
-              Current <span class="scope-count" data-scope-count="current">0</span>
-            </button>
-            <button class="scope-btn" type="button" data-scope="folder" aria-selected="false">
-              Folder <span class="scope-count" data-scope-count="folder">0</span>
-            </button>
-            <button class="scope-btn" type="button" data-scope="all" aria-selected="false">
-              All <span class="scope-count" data-scope-count="all">0</span>
-            </button>
-          </div>
-          <div class="search-field">
-            <input id="notes-search" type="search" placeholder="Filter notes… (/)" aria-label="Filter notes">
-            <button id="notes-search-clear" class="clear-btn" type="button" hidden aria-label="Clear filter">&times;</button>
-          </div>
-          <div id="notes-session-wrap" class="session-filter-wrap" hidden>
-            <select id="notes-session-filter" aria-label="Filter by session"></select>
-          </div>
-        </div>
-        <div id="notes-list" class="notes-list" role="listbox" aria-label="Notes list"></div>
-        <div class="notes-nav-foot">
-          <label class="inline-check">
-            <input id="notes-show-deleted" type="checkbox">
-            <span>Show deleted</span>
-          </label>
-          <span id="notes-total" class="muted-count"></span>
-        </div>
-      </aside>
+      <div class="notes-controls">
+        <div class="notes-controls-inner">
+          <div class="notes-bar-top">
+            <div class="mode-tabs" role="tablist" aria-label="Notes view mode">
+              <button class="mode-btn" type="button" role="tab" data-mode="all" aria-selected="true">
+                All Notes <span class="mode-count" data-mode-count="all">0</span>
+              </button>
+              <button class="mode-btn" type="button" role="tab" data-mode="projects" aria-selected="false">
+                Projects <span class="mode-count" data-mode-count="projects">0</span>
+              </button>
+              <button class="mode-btn" type="button" role="tab" data-mode="current" aria-selected="false">
+                Current <span class="mode-count" data-mode-count="current">0</span>
+              </button>
+            </div>
 
-      <main id="notes-reader" class="notes-reader" aria-label="Note content">
-        <div class="mobile-back-bar">
-          <button id="notes-back" class="back-btn" type="button">&larr; Notes</button>
-          <span id="notes-mobile-title" class="mobile-back-title"></span>
-        </div>
-        <div class="notes-reader-shell">
-          <div id="notes-scroll" class="notes-doc-scroll">
-            <div id="notes-doc" class="notes-doc">
-              <div id="notes-empty" class="empty-panel"></div>
-              <div id="notes-article" hidden>
-                <header class="note-header">
-                  <div class="note-header-top">
-                    <h2 id="note-path" class="note-path-heading"></h2>
-                    <div class="note-toolbar">
-                      <button id="note-copy-md" class="tool-btn" type="button" title="Copy raw Markdown">Copy MD</button>
-                      <button id="note-copy-path" class="tool-btn" type="button" title="Copy canonical path">Path</button>
-                      <button id="note-toggle-raw" class="tool-btn" type="button" aria-pressed="false" title="Toggle Raw Markdown (m)">Raw</button>
-                      <button id="note-toggle-revs" class="tool-btn" type="button" aria-expanded="false" title="Revision history (r)">v1</button>
-                      <button id="note-toggle-diff" class="tool-btn" type="button" aria-pressed="false" title="Compare with previous revision (d)">Diff</button>
-                      <button id="note-toggle-outline" class="tool-btn" type="button" aria-pressed="false" hidden title="Toggle heading outline">Outline</button>
-                    </div>
-                  </div>
-                  <div id="note-meta" class="note-meta-strip"></div>
-                </header>
-
-                <div id="note-older-banner" class="older-rev-banner" hidden>
-                  <span id="note-older-text"></span>
-                  <button id="note-latest-btn" class="tool-btn accent-btn" type="button">Return to latest</button>
-                </div>
-
-                <section id="note-revisions" class="revisions-drawer" hidden aria-label="Note revisions">
-                  <div class="revisions-head">
-                    <strong>Revisions</strong>
-                    <span id="note-revisions-summary" class="muted-count"></span>
-                  </div>
-                  <div id="note-revisions-list" class="revisions-list"></div>
-                </section>
-
-                <div id="note-diff" class="note-diff" hidden></div>
-                <pre id="note-raw" class="note-raw" hidden></pre>
-                <article id="note-prose" class="prose"></article>
+            <div class="notes-bar-actions">
+              <div id="projects-sort-group" class="segmented-mini" hidden role="group" aria-label="Sort projects">
+                <button class="mini-seg-btn" type="button" data-sort="alpha" aria-pressed="true">A–Z</button>
+                <button class="mini-seg-btn" type="button" data-sort="recent" aria-pressed="false">Recent</button>
               </div>
+              <button id="notes-toggle-all" class="tool-btn" type="button" hidden>Expand all</button>
+              <label class="inline-check">
+                <input id="notes-show-deleted" type="checkbox">
+                <span>Show deleted</span>
+              </label>
+              <span id="notes-total" class="muted-count"></span>
             </div>
           </div>
 
-          <aside id="note-outline" class="note-outline" hidden aria-label="Document outline">
-            <div class="outline-title">On this note</div>
-            <nav id="note-outline-list" class="outline-list"></nav>
-          </aside>
+          <div class="notes-search-grid" role="search" aria-label="Filter notes">
+            <div class="search-field filter-input-wrap filter-content">
+              <label class="filter-prefix" for="notes-filter-content">Content</label>
+              <input id="notes-filter-content" type="search" placeholder="words (AND)… (/)" autocomplete="off">
+              <button id="notes-filter-content-clear" class="clear-btn" type="button" hidden aria-label="Clear content filter">&times;</button>
+            </div>
+            <div class="search-field filter-input-wrap">
+              <label class="filter-prefix" for="notes-filter-path">Path</label>
+              <input id="notes-filter-path" type="search" placeholder="path words…" autocomplete="off">
+              <button id="notes-filter-path-clear" class="clear-btn" type="button" hidden aria-label="Clear path filter">&times;</button>
+            </div>
+            <div class="search-field filter-input-wrap">
+              <label class="filter-prefix" for="notes-filter-project">Project</label>
+              <input id="notes-filter-project" type="search" placeholder="project or dir…" autocomplete="off">
+              <button id="notes-filter-project-clear" class="clear-btn" type="button" hidden aria-label="Clear project filter">&times;</button>
+            </div>
+            <button id="notes-filters-clear" class="tool-btn filters-reset-btn" type="button" hidden>Clear</button>
+          </div>
+        </div>
+      </div>
+
+      <main id="notes-scroll" class="notes-stage" aria-label="Notes content">
+        <div class="notes-stage-inner">
+          <div id="current-focus-bar" class="current-focus-bar" hidden></div>
+          <div id="notes-content" class="notes-content"></div>
+          <button id="notes-load-more" class="page-button" type="button" hidden>Load more notes</button>
         </div>
       </main>
     </section>
@@ -202,14 +177,11 @@
       <dl class="shortcut-grid">
         <div class="shortcut-row"><dt><kbd>1</kbd> / <kbd>2</kbd></dt><dd>Switch between Notes and Board</dd></div>
         <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus search filter</dd></div>
-        <div class="shortcut-row"><dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous note or thread</dd></div>
-        <div class="shortcut-row"><dt><kbd>[</kbd></dt><dd>Toggle left sidebar</dd></div>
-        <div class="shortcut-row"><dt><kbd>r</kbd></dt><dd>Toggle revisions drawer (Notes)</dd></div>
-        <div class="shortcut-row"><dt><kbd>d</kbd></dt><dd>Toggle diff view (Notes)</dd></div>
-        <div class="shortcut-row"><dt><kbd>m</kbd></dt><dd>Toggle raw Markdown (Notes)</dd></div>
+        <div class="shortcut-row"><dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous note, project, or thread</dd></div>
+        <div class="shortcut-row"><dt><kbd>[</kbd></dt><dd>Toggle left sidebar (Board)</dd></div>
         <div class="shortcut-row"><dt><kbd>t</kbd></dt><dd>Toggle Light / Dark theme</dd></div>
         <div class="shortcut-row"><dt><kbd>Shift+R</kbd></dt><dd>Refresh current view</dd></div>
-        <div class="shortcut-row"><dt><kbd>?</kbd> / <kbd>Esc</kbd></dt><dd>Toggle help / close overlay or go back</dd></div>
+        <div class="shortcut-row"><dt><kbd>?</kbd> / <kbd>Esc</kbd></dt><dd>Toggle help / close overlay or blur search</dd></div>
       </dl>
     </div>
   </div>

@@ -78,6 +78,17 @@ function parseNotesScope(value: string | null): NotesScope {
 	return "current";
 }
 
+function parseOptionalInt(
+	value: string | null,
+	min: number,
+	max: number,
+): number | null {
+	if (!value) return null;
+	const parsed = Number.parseInt(value, 10);
+	if (!Number.isFinite(parsed) || Number.isNaN(parsed)) return null;
+	return Math.max(min, Math.min(max, parsed));
+}
+
 function stableIdentity(source: ViewSource): string {
 	return JSON.stringify({
 		folder: source.folder,
@@ -327,8 +338,19 @@ export async function startServer(config: ViewerConfig, key: string) {
 					result = notesArchive.list({
 						scope: parseNotesScope(url.searchParams.get("scope")),
 						sessionId: url.searchParams.get("sessionId"),
+						folder: url.searchParams.get("folder"),
 						query: url.searchParams.get("q"),
+						contentQuery: url.searchParams.get("content"),
+						pathQuery: url.searchParams.get("path"),
+						projectQuery: url.searchParams.get("project"),
 						includeDeleted: url.searchParams.get("includeDeleted") === "true",
+						includeBody: url.searchParams.get("includeBody") === "true",
+						limit: parseOptionalInt(url.searchParams.get("limit"), 1, 500),
+						offset: parseOptionalInt(
+							url.searchParams.get("offset"),
+							0,
+							100_000,
+						),
 					});
 					break;
 				case "/api/notes/read":

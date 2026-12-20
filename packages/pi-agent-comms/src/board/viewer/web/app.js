@@ -21,7 +21,12 @@ let notesInitialized = false;
 function isTypingTarget(target) {
 	if (!target || !(target instanceof HTMLElement)) return false;
 	const tag = target.tagName;
-	return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+	return (
+		tag === "INPUT" ||
+		tag === "TEXTAREA" ||
+		tag === "SELECT" ||
+		target.isContentEditable
+	);
 }
 
 function setHelpOpen(open) {
@@ -35,19 +40,21 @@ async function switchTab(tab) {
 	$("board-view").hidden = showNotes;
 	$("tab-notes").setAttribute("aria-selected", String(showNotes));
 	$("tab-board").setAttribute("aria-selected", String(!showNotes));
+	$("toggle-sidebar").hidden = showNotes;
 	document.title = showNotes ? "Notes · Agent Comms" : "Board · Agent Comms";
 	syncRefreshButton();
 	syncHash();
 
 	if (showNotes && !notesInitialized) {
 		notesInitialized = true;
-		await notes.init(Boolean(initialHash.get("np")));
+		await notes.init();
 	} else if (!showNotes && !appState.board.initialized) {
 		await board.init();
 	}
 }
 
 function toggleSidebar() {
+	if (appState.tab !== "board") return;
 	const collapsed = document.body.classList.toggle("sidebar-collapsed");
 	$("toggle-sidebar").setAttribute("aria-pressed", String(collapsed));
 }
@@ -79,10 +86,6 @@ function wireGlobalControls() {
 				event.target.blur();
 				return;
 			}
-			if (document.body.classList.contains("notes-detail-open")) {
-				document.body.classList.remove("notes-detail-open");
-				return;
-			}
 			if (document.body.classList.contains("board-detail-open")) {
 				document.body.classList.remove("board-detail-open");
 				return;
@@ -108,22 +111,18 @@ function wireGlobalControls() {
 				break;
 			case "j":
 				event.preventDefault();
-				if (appState.tab === "notes") notes.stepSelection(1);
+				if (appState.tab === "notes") notes.stepFocus(1);
 				else board.stepSelection(1);
 				break;
 			case "k":
 				event.preventDefault();
-				if (appState.tab === "notes") notes.stepSelection(-1);
+				if (appState.tab === "notes") notes.stepFocus(-1);
 				else board.stepSelection(-1);
 				break;
 			case "[":
-				event.preventDefault();
-				toggleSidebar();
-				break;
-			case "r":
-				if (appState.tab === "notes") {
+				if (appState.tab === "board") {
 					event.preventDefault();
-					notes.toggleRevisions();
+					toggleSidebar();
 				}
 				break;
 			case "R":
@@ -131,18 +130,6 @@ function wireGlobalControls() {
 				void run(() =>
 					appState.tab === "notes" ? notes.refresh(true) : board.refresh(true),
 				);
-				break;
-			case "d":
-				if (appState.tab === "notes") {
-					event.preventDefault();
-					notes.toggleDiff();
-				}
-				break;
-			case "m":
-				if (appState.tab === "notes") {
-					event.preventDefault();
-					notes.toggleRaw();
-				}
 				break;
 			case "t":
 				event.preventDefault();

@@ -160,8 +160,11 @@ export function createNotesViewerDataSource(
 		return {
 			sessionId: entry.sessionId,
 			sessionLabel: `Server · ${entry.agent.replace(/^\//, "")}`,
+			sessionName: null,
+			folder: null,
 			folderLabel: "server",
 			path: entry.path,
+			canonicalPath: `${entry.agent}/notes/${entry.path}`,
 			revisionId: "server-latest",
 			updatedAt: entry.updatedAt,
 			createdAt: entry.updatedAt,

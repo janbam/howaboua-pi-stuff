@@ -42,6 +42,8 @@ const SESSION_INFO_NEEDLE = Buffer.from('"session_info"');
 const UUID_PATTERN =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOTE_RECEIPT = "notes-compaction:note:v1";
+const UNASSIGNED_FOLDER_FILTER = "__unassigned__";
+const MAX_QUERY_LENGTH = 1000;
 
 interface SessionFileMeta {
 	mtimeMs: number;
@@ -433,6 +435,79 @@ function extractPreview(markdown: string): string {
 		.replace(/\s+/g, " ")
 		.trim();
 	return cleaned.length > 200 ? `${cleaned.slice(0, 199).trimEnd()}…` : cleaned;
+}
+
+/** Split a query field into case-folded AND tokens. */
+function tokenizeQuery(raw: string | null | undefined): string[] {
+	const trimmed = raw?.trim() ?? "";
+	if (!trimmed) return [];
+	if (trimmed.length > MAX_QUERY_LENGTH) {
+		throw new Error("Search query is too long");
+	}
+	return trimmed
+		.split(/\s+/)
+		.map((token) => caseFold(token))
+		.filter((token) => token.length > 0);
+}
+
+/** Check whether a case-folded string contains every required token (AND). */
+function matchesAllTokens(
+	haystackFolded: string,
+	tokens: readonly string[],
+): boolean {
+	for (const token of tokens) {
+		if (!haystackFolded.includes(token)) return false;
+	}
+	return true;
+}
+
+/** Match multi-word AND content tokens and extract compact snippets around hits. */
+function matchContentTokens(
+	tokens: readonly string[],
+	text: string,
+): { matched: boolean; matchCount: number; snippets: string[] } {
+	const textFolded = caseFold(text);
+	const firstPositions: Array<{ index: number; len: number }> = [];
+	// Fail fast if any required token is absent.
+	for (const token of tokens) {
+		const idx = textFolded.indexOf(token);
+		if (idx < 0) return { matched: false, matchCount: 0, snippets: [] };
+		firstPositions.push({ index: idx, len: token.length });
+	}
+
+	let count = 0;
+	for (const token of tokens) {
+		let searchFrom = 0;
+		while (searchFrom < textFolded.length && count < 99) {
+			const idx = textFolded.indexOf(token, searchFrom);
+			if (idx < 0) break;
+			count++;
+			searchFrom = idx + Math.max(1, token.length);
+		}
+	}
+
+	// Build up to two non-overlapping snippets anchored on earliest token hits.
+	firstPositions.sort((a, b) => a.index - b.index);
+	const snippets: string[] = [];
+	let lastSnippetEnd = -1;
+	for (const hit of firstPositions) {
+		if (snippets.length >= 2) break;
+		if (hit.index < lastSnippetEnd) continue;
+		const clamped = Math.min(text.length, hit.index);
+		const approxStart = Math.max(0, clamped - 65);
+		const approxEnd = Math.min(text.length, clamped + hit.len + 75);
+		const rawSlice = text
+			.slice(approxStart, approxEnd)
+			.replace(/\s+/g, " ")
+			.trim();
+		if (!rawSlice) continue;
+		const prefix = approxStart > 0 ? "…" : "";
+		const suffix = approxEnd < text.length ? "…" : "";
+		snippets.push(`${prefix}${rawSlice}${suffix}`);
+		lastSnippetEnd = approxEnd;
+	}
+
+	return { matched: true, matchCount: count, snippets };
 }
 
 /** Find case-insensitive matches and generate compact snippets around hits. */
@@ -972,8 +1047,11 @@ export class NotesArchive {
 			items.push({
 				sessionId: this.source.sessionId,
 				sessionLabel: currentSession.label,
+				sessionName: currentSession.sessionName,
+				folder: currentSession.folder,
 				folderLabel: currentSession.folderLabel,
 				path: note.path,
+				canonicalPath: `/${this.source.sessionId}/notes/${note.path}`,
 				revisionId: note.id,
 				updatedAt: minuteIso(note.updatedAt),
 				createdAt: minuteIso(note.createdAt),
@@ -997,8 +1075,11 @@ export class NotesArchive {
 				items.push({
 					sessionId: this.source.sessionId,
 					sessionLabel: currentSession.label,
+					sessionName: currentSession.sessionName,
+					folder: currentSession.folder,
 					folderLabel: currentSession.folderLabel,
 					path: note.path,
+					canonicalPath: `/${this.source.sessionId}/notes/${note.path}`,
 					revisionId: note.id,
 					updatedAt: minuteIso(note.updatedAt),
 					createdAt: minuteIso(note.createdAt),
@@ -1031,8 +1112,11 @@ export class NotesArchive {
 			items.push({
 				sessionId: sid,
 				sessionLabel: session?.label ?? `Session ${sid.slice(0, 8)}`,
+				sessionName: session?.sessionName ?? null,
+				folder: session?.folder ?? null,
 				folderLabel: session?.folderLabel ?? null,
 				path,
+				canonicalPath: `/${sid}/notes/${path}`,
 				revisionId: textField(row, "id"),
 				updatedAt: minuteIso(numberField(row, "updated_at")),
 				createdAt: minuteIso(numberField(row, "created_at")),
@@ -1121,65 +1205,146 @@ export class NotesArchive {
 		};
 	}
 
-	/** List and optionally search notes within a scope (and optional session filter). */
+	/**
+	 * List and filter notes by scope, exact folder/session target, and either
+	 * legacy free-text `query` (TUI) or structured AND fields (`contentQuery`,
+	 * `pathQuery`, `projectQuery`), with optional pagination and body hydration.
+	 */
 	list(options: {
 		scope: NotesScope;
 		sessionId?: string | null;
+		folder?: string | null;
 		query?: string | null;
+		contentQuery?: string | null;
+		pathQuery?: string | null;
+		projectQuery?: string | null;
 		includeDeleted?: boolean;
+		includeBody?: boolean;
+		limit?: number | null;
+		offset?: number | null;
 	}): NotesListResponse {
 		const currentFolder = resolve(this.source.folder);
 		const includeDeleted = Boolean(options.includeDeleted);
 		const { sessions, items, counts } =
 			this.collectAllNoteItems(includeDeleted);
 		const query = options.query?.trim() ?? "";
-		if (query.length > 1000) throw new Error("Search query is too long");
+		if (query.length > MAX_QUERY_LENGTH) {
+			throw new Error("Search query is too long");
+		}
 		const queryFolded = query ? caseFold(query) : "";
+		const contentTokens = tokenizeQuery(options.contentQuery);
+		const pathTokens = tokenizeQuery(options.pathQuery);
+		const projectTokens = tokenizeQuery(options.projectQuery);
 
-		// Filter by scope and session first so search only loads full text for candidates.
-		const scoped = items.filter((item) => {
+		const folderFilter = options.folder?.trim() ?? "";
+		const resolvedFolderFilter =
+			folderFilter && folderFilter !== UNASSIGNED_FOLDER_FILTER
+				? resolve(folderFilter)
+				: null;
+
+		// Apply cheap scope, target, path, and project filters before loading note bodies.
+		const candidates = items.filter((item) => {
 			const session = sessions.get(item.sessionId);
 			if (!this.matchesScope(session, options.scope, currentFolder))
 				return false;
 			if (options.sessionId && item.sessionId !== options.sessionId)
 				return false;
+			if (folderFilter) {
+				if (folderFilter === UNASSIGNED_FOLDER_FILTER) {
+					if (item.folder !== null) return false;
+				} else if (
+					!item.folder ||
+					resolve(item.folder) !== resolvedFolderFilter
+				) {
+					return false;
+				}
+			}
+			if (
+				pathTokens.length > 0 &&
+				!matchesAllTokens(caseFold(item.path), pathTokens)
+			) {
+				return false;
+			}
+			if (projectTokens.length > 0) {
+				const projectHaystack = item.folder
+					? `${item.folderLabel ?? ""} ${item.folder}`
+					: "unassigned";
+				if (!matchesAllTokens(caseFold(projectHaystack), projectTokens)) {
+					return false;
+				}
+			}
 			return true;
 		});
 
-		if (!queryFolded) {
-			return {
-				scope: options.scope,
-				counts,
-				notes: scoped,
-				total: scoped.length,
-			};
+		// Load full note texts only when content search or legacy search needs them.
+		let textByKey: Map<string, string> | undefined;
+		let matched: NoteListItem[] = candidates;
+		if (queryFolded || contentTokens.length > 0) {
+			textByKey = this.loadFullTexts(candidates);
+			const next: NoteListItem[] = [];
+			for (const item of candidates) {
+				const fullText =
+					textByKey.get(
+						`${item.sessionId}\0${item.path}\0${item.revisionId}`,
+					) ?? item.preview;
+				let matchCount = 0;
+				let snippets: string[] = [];
+				if (queryFolded) {
+					const m = matchNote(queryFolded, {
+						path: item.path,
+						text: fullText,
+						sessionLabel: item.sessionLabel,
+						folderLabel: item.folderLabel,
+					});
+					if (!m.matched) continue;
+					matchCount += m.matchCount;
+					snippets = m.snippets;
+				}
+				if (contentTokens.length > 0) {
+					const m = matchContentTokens(contentTokens, fullText);
+					if (!m.matched) continue;
+					matchCount += m.matchCount;
+					if (m.snippets.length > 0) snippets = m.snippets;
+				}
+				next.push({
+					...item,
+					matchCount,
+					...(snippets.length > 0 ? { snippets } : {}),
+				});
+			}
+			matched = next;
 		}
 
-		const textByKey = this.loadFullTexts(scoped);
-		const filtered: NoteListItem[] = [];
-		for (const item of scoped) {
-			const fullText =
-				textByKey.get(`${item.sessionId}\0${item.path}\0${item.revisionId}`) ??
-				item.preview;
-			const match = matchNote(queryFolded, {
-				path: item.path,
-				text: fullText,
-				sessionLabel: item.sessionLabel,
-				folderLabel: item.folderLabel,
-			});
-			if (!match.matched) continue;
-			filtered.push({
+		// Slice requested page before optional full-body hydration.
+		const total = matched.length;
+		const start =
+			options.offset && options.offset > 0 ? Math.trunc(options.offset) : 0;
+		const limit =
+			options.limit && options.limit > 0 ? Math.trunc(options.limit) : null;
+		let page =
+			limit !== null
+				? matched.slice(start, start + limit)
+				: start > 0
+					? matched.slice(start)
+					: matched;
+		const hasMore = start + page.length < total;
+
+		if (options.includeBody && page.length > 0) {
+			const texts = textByKey ?? this.loadFullTexts(page);
+			page = page.map((item) => ({
 				...item,
-				matchCount: match.matchCount,
-				...(match.snippets.length > 0 ? { snippets: match.snippets } : {}),
-			});
+				text:
+					texts.get(`${item.sessionId}\0${item.path}\0${item.revisionId}`) ??
+					item.preview,
+			}));
 		}
 
 		return {
 			scope: options.scope,
 			counts,
-			notes: filtered,
-			total: filtered.length,
+			notes: page,
+			total,
+			hasMore,
 		};
 	}
 

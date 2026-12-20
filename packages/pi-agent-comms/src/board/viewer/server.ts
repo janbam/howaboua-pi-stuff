@@ -5,8 +5,10 @@ import {
 	type IncomingMessage,
 	type ServerResponse,
 } from "node:http";
-import { pathToFileURL } from "node:url";
+import { dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Archive } from "./archive.ts";
+import { viewerBuildId } from "./build-id.ts";
 import { accessKey, loadConfig, type ViewerConfig } from "./config.ts";
 import type { NotesScope, ViewerMeta, ViewSource } from "./contracts.ts";
 import { compactFolderLabel, NotesArchive } from "./notes-archive.ts";
@@ -14,6 +16,8 @@ import { parseSource } from "./source.ts";
 
 // FORK_MOD: unified Notes + Board viewer protocol v2 with read-only Notes APIs and loopback shutdown.
 export const PROTOCOL = "pi-comms-viewer/2";
+/** Content hash of the compiled server modules loaded by this daemon process. */
+const BUILD_ID = viewerBuildId(dirname(fileURLToPath(import.meta.url)));
 /** Shape of every view token minted by `/api/open`: 32 random bytes, hex-encoded. */
 const VIEW_TOKEN_PATTERN = /^[a-f0-9]{64}$/;
 /** Allow active-branch note snapshots on loopback-authenticated `/api/open`. */
@@ -119,6 +123,7 @@ export async function startServer(config: ViewerConfig, key: string) {
 	const registered = new Map<string, string>();
 	const archives = new Map<string, Archive>();
 	const notesArchives = new Map<string, NotesArchive>();
+	let lastSource: ViewSource | null = null;
 
 	function getArchive(identity: string, source: ViewSource): Archive {
 		let archive = archives.get(identity);
@@ -186,6 +191,7 @@ export async function startServer(config: ViewerConfig, key: string) {
 		if (req.method === "GET" && url.pathname === "/api/health") {
 			json(res, 200, {
 				protocol: PROTOCOL,
+				buildId: BUILD_ID,
 				host: config.host,
 				publicUrl: config.publicUrl,
 				requireKey: config.requireKey,
@@ -203,11 +209,25 @@ export async function startServer(config: ViewerConfig, key: string) {
 				});
 				return;
 			}
-			json(res, 200, { ok: true });
-			setImmediate(() => {
-				server.close();
-				server.closeAllConnections();
+			// Hand back the last registered source (without stale branch snapshot when a sessionFile exists)
+			// so an authorized local restart can immediately restore the active archive.
+			const handoffSource = lastSource
+				? lastSource.sessionFile
+					? { ...lastSource, branchSnapshot: null }
+					: lastSource
+				: null;
+			res.once("finish", () => {
+				setImmediate(() => {
+					server.close();
+					server.closeAllConnections();
+				});
 			});
+			json(
+				res,
+				200,
+				{ ok: true, lastSource: handoffSource },
+				{ Connection: "close" },
+			);
 			return;
 		}
 		if (req.method === "POST" && url.pathname === "/api/open") {
@@ -239,6 +259,7 @@ export async function startServer(config: ViewerConfig, key: string) {
 				registered.set(identity, token);
 			}
 			views.set(token, { source, identity });
+			lastSource = source;
 			json(res, 200, { url: buildViewUrl(config.publicUrl, token, source) });
 			return;
 		}

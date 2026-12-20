@@ -1,129 +1,16 @@
-import { spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import {
-	accessKey,
-	loadConfig,
-	stateDirectory,
-	type ViewerConfig,
-} from "./config.ts";
+import { accessKey, loadConfig } from "./config.ts";
 import type { ViewSource } from "./contracts.ts";
+import { ensureViewerServer } from "./daemon.ts";
 import { parseSource } from "./source.ts";
 
 export type ViewerSource = (
 	ctx: ExtensionContext,
 	sessionName: string | undefined,
 ) => ViewSource | Promise<ViewSource>;
-
-// FORK_MOD: unified Notes + Board viewer protocol v2 with actionable upgrade message for v1 servers.
-const PROTOCOL = "pi-comms-viewer/2";
-
-async function available(
-	origin: string,
-	config: ViewerConfig,
-): Promise<boolean> {
-	let response: Response;
-	try {
-		response = await fetch(`${origin}/api/health`, {
-			signal: AbortSignal.timeout(700),
-		});
-	} catch {
-		return false;
-	}
-	let value: unknown;
-	try {
-		value = await response.json();
-	} catch {
-		throw new Error(
-			"The viewer port is occupied by another application; change the viewer port",
-		);
-	}
-	if (
-		!response.ok ||
-		!value ||
-		typeof value !== "object" ||
-		!("protocol" in value) ||
-		value.protocol !== PROTOCOL
-	) {
-		const pid =
-			value &&
-			typeof value === "object" &&
-			"pid" in value &&
-			typeof value.pid === "number"
-				? value.pid
-				: null;
-		const proto =
-			value &&
-			typeof value === "object" &&
-			"protocol" in value &&
-			typeof value.protocol === "string"
-				? value.protocol
-				: null;
-		if (pid !== null && proto?.startsWith("pi-")) {
-			throw new Error(
-				`An older viewer server (${proto}, PID ${pid}) is running on port ${config.port}. Stop it (\`kill ${pid}\`) and retry.`,
-			);
-		}
-		throw new Error(
-			"The viewer port is occupied by another application or viewer version",
-		);
-	}
-	if (
-		!("host" in value) ||
-		value.host !== config.host ||
-		!("publicUrl" in value) ||
-		value.publicUrl !== config.publicUrl ||
-		// FORK_MOD: older daemons cannot honor the configured viewer key policy.
-		!("requireKey" in value) ||
-		value.requireKey !== config.requireKey
-	) {
-		const proc =
-			"pid" in value && typeof value.pid === "number"
-				? ` process ${value.pid}`
-				: " server";
-		throw new Error(
-			`Viewer configuration changed. Restart the viewer${proc}, then retry`,
-		);
-	}
-	return true;
-}
-
-async function ensureServer(config: ViewerConfig): Promise<string> {
-	const origin = `http://127.0.0.1:${config.port}`;
-	if (await available(origin, config)) return origin;
-	const log = openSync(join(stateDirectory(), "server.log"), "a", 0o600);
-	let failure: Error | undefined;
-	try {
-		const child = spawn(
-			process.execPath,
-			[
-				fileURLToPath(
-					new URL("../../../dist/viewer/server.js", import.meta.url),
-				),
-			],
-			{ detached: true, stdio: ["ignore", log, log], windowsHide: true },
-		);
-		child.once("error", (error) => {
-			failure = error;
-		});
-		child.unref();
-	} finally {
-		closeSync(log);
-	}
-	for (let attempt = 0; attempt < 30; attempt++) {
-		if (failure) throw failure;
-		if (await available(origin, config)) return origin;
-		await new Promise((resolve) => setTimeout(resolve, 100));
-	}
-	throw new Error(
-		`Comms viewer did not start. Check ${join(stateDirectory(), "server.log")}`,
-	);
-}
 
 /** Notify the viewer URL and launch the configured browser opener when available. */
 export async function openBoardUrl(
@@ -150,7 +37,7 @@ export async function openBoardUrl(
 	}
 }
 
-/** Start (or reuse) the unified Notes + Board viewer server and open a view link. */
+/** Start (or reuse/upgrade) the unified Notes + Board viewer server and open a view link. */
 export async function openCommsViewer(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
@@ -160,7 +47,7 @@ export async function openCommsViewer(
 		const view = parseSource(await source(ctx, pi.getSessionName()));
 		const config = await loadConfig();
 		const key = await accessKey();
-		const origin = await ensureServer(config);
+		const origin = await ensureViewerServer(config, key);
 		const response = await fetch(`${origin}/api/open`, {
 			method: "POST",
 			headers: {

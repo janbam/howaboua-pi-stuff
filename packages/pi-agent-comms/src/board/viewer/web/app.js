@@ -5,11 +5,11 @@ import {
 	api,
 	appState,
 	busy,
-	changed,
 	initialHash,
 	initTheme,
 	run,
 	syncHash,
+	syncRefreshButton,
 	toggleTheme,
 	token,
 } from "./session.js";
@@ -37,6 +37,7 @@ async function switchTab(tab) {
 	$("tab-notes").setAttribute("aria-selected", String(showNotes));
 	$("tab-board").setAttribute("aria-selected", String(!showNotes));
 	document.title = showNotes ? "Notes · Agent Comms" : "Board · Agent Comms";
+	syncRefreshButton();
 	syncHash();
 
 	if (showNotes && !notesInitialized) {
@@ -195,10 +196,14 @@ async function start() {
 void run(start);
 
 setInterval(() => {
-	if (document.hidden || !$("live").checked || busy || changed) return;
+	if (document.hidden || !$("live").checked || busy) return;
 	if (appState.tab === "notes" && notesInitialized) {
 		void run(() => notes.refresh(false));
-	} else if (appState.tab === "board" && appState.board.initialized) {
+	} else if (
+		appState.tab === "board" &&
+		appState.board.initialized &&
+		!appState.board.changed
+	) {
 		void run(() => board.refresh(false));
 	}
 }, 5000);

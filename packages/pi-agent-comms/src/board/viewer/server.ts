@@ -212,6 +212,7 @@ export async function startServer(config: ViewerConfig, key: string) {
 			const source = parseSource(await body(req));
 			const identity = stableIdentity(source);
 			const archive = getArchive(identity, source);
+			archive.updateSource({ sessionName: source.sessionName });
 			archive.index();
 			const notesArchive = getNotesArchive(identity, source);
 			notesArchive.updateSource({

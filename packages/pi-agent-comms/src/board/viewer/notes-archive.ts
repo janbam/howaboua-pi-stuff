@@ -495,6 +495,20 @@ export class NotesArchive {
 	private readonly stmtCache = new Map<string, StatementSync>();
 	private readonly fileMetaCache = new Map<string, SessionFileMeta>();
 	private branchCache: ParsedBranchCache | undefined;
+	private collectedCache:
+		| {
+				key: string;
+				value: {
+					sessions: Map<string, ResolvedSession>;
+					items: NoteListItem[];
+					counts: NotesScopeCounts;
+					sessionStats: Map<
+						string,
+						{ noteCount: number; revisionCount: number }
+					>;
+				};
+		  }
+		| undefined;
 	private liveBranchNotes: BranchNoteSnapshot[] | null = null;
 	private source: ViewSource;
 	private snapshotEpoch = 0;
@@ -575,7 +589,12 @@ export class NotesArchive {
 		try {
 			db.exec("PRAGMA busy_timeout=2000; PRAGMA query_only=ON");
 			const version = db.prepare("PRAGMA user_version").get()?.["user_version"];
-			if (version !== 0 && version !== 1) {
+			// Treat a 0-byte or uninitialized DB as empty until NotesStore creates schema v1.
+			if (version === 0) {
+				db.close();
+				return;
+			}
+			if (version !== 1) {
 				throw new Error("Unsupported notes database version");
 			}
 			this.db = db;
@@ -634,6 +653,7 @@ export class NotesArchive {
 		this.stmtCache.clear();
 		this.fileMetaCache.clear();
 		this.branchCache = undefined;
+		this.collectedCache = undefined;
 		this.db?.close();
 		this.db = undefined;
 	}
@@ -880,6 +900,10 @@ export class NotesArchive {
 		counts: NotesScopeCounts;
 		sessionStats: Map<string, { noteCount: number; revisionCount: number }>;
 	} {
+		const cacheKey = `${this.versionToken()}:${includeDeleted ? "1" : "0"}`;
+		if (this.collectedCache?.key === cacheKey) {
+			return this.collectedCache.value;
+		}
 		const sessions = this.resolveAllSessions();
 		const currentFolder = resolve(this.source.folder);
 
@@ -1041,7 +1065,9 @@ export class NotesArchive {
 			}
 		}
 
-		return { sessions, items, counts, sessionStats };
+		const collected = { sessions, items, counts, sessionStats };
+		this.collectedCache = { key: cacheKey, value: collected };
+		return collected;
 	}
 
 	private matchesScope(
@@ -1110,21 +1136,30 @@ export class NotesArchive {
 		if (query.length > 1000) throw new Error("Search query is too long");
 		const queryFolded = query ? caseFold(query) : "";
 
-		// Fetch full text lazily only when searching so normal listing stays lean.
-		const textByKey = queryFolded ? this.loadFullTexts(items) : undefined;
-
-		const filtered: NoteListItem[] = [];
-		for (const item of items) {
+		// Filter by scope and session first so search only loads full text for candidates.
+		const scoped = items.filter((item) => {
 			const session = sessions.get(item.sessionId);
-			if (!this.matchesScope(session, options.scope, currentFolder)) continue;
-			if (options.sessionId && item.sessionId !== options.sessionId) continue;
+			if (!this.matchesScope(session, options.scope, currentFolder))
+				return false;
+			if (options.sessionId && item.sessionId !== options.sessionId)
+				return false;
+			return true;
+		});
 
-			if (!queryFolded) {
-				filtered.push(item);
-				continue;
-			}
+		if (!queryFolded) {
+			return {
+				scope: options.scope,
+				counts,
+				notes: scoped,
+				total: scoped.length,
+			};
+		}
+
+		const textByKey = this.loadFullTexts(scoped);
+		const filtered: NoteListItem[] = [];
+		for (const item of scoped) {
 			const fullText =
-				textByKey?.get(`${item.sessionId}\0${item.path}\0${item.revisionId}`) ??
+				textByKey.get(`${item.sessionId}\0${item.path}\0${item.revisionId}`) ??
 				item.preview;
 			const match = matchNote(queryFolded, {
 				path: item.path,
@@ -1209,6 +1244,9 @@ export class NotesArchive {
 				if (!list.some((rev) => rev.id === branchNote.id)) {
 					list.push(branchNote);
 				}
+			} else {
+				// Absent from the active branch (deleted or sibling branch): never mark as current.
+				activeRevisionId = null;
 			}
 		}
 

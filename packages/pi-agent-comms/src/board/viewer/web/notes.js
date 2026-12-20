@@ -21,6 +21,7 @@ export function createNotesController() {
 	const ns = appState.notes;
 	let searchTimer = null;
 	let renderedDetailKey = "";
+	let renderedDetailText = "";
 	let renderedDiffKey = "";
 	let currentHeadings = [];
 
@@ -227,23 +228,29 @@ export function createNotesController() {
 		);
 	}
 
+	function isOutlineVisible(wide) {
+		if (ns.rawMode || ns.diffMode || currentHeadings.length < 2) return false;
+		if (ns.outlineOpen !== null) return ns.outlineOpen;
+		return wide && currentHeadings.length >= 3;
+	}
+
 	function renderOutline() {
 		const outlineEl = $("note-outline");
 		const toggleBtn = $("note-toggle-outline");
 		const hasOutline =
 			!ns.rawMode && !ns.diffMode && currentHeadings.length >= 2;
+		const wide = matchMedia("(min-width: 1360px)").matches;
+		const show = isOutlineVisible(wide);
 		toggleBtn.hidden = !hasOutline;
-		toggleBtn.setAttribute("aria-pressed", String(ns.outlineOpen));
+		toggleBtn.setAttribute("aria-pressed", String(show));
 
 		if (!hasOutline) {
 			outlineEl.hidden = true;
 			outlineEl.classList.remove("force-open");
 			return;
 		}
-		const wide = matchMedia("(min-width: 1360px)").matches;
-		const show = wide ? ns.outlineOpen || currentHeadings.length >= 3 : ns.outlineOpen;
 		outlineEl.hidden = !show;
-		outlineEl.classList.toggle("force-open", !wide && ns.outlineOpen);
+		outlineEl.classList.toggle("force-open", !wide && show);
 		if (!show) return;
 
 		const list = $("note-outline-list");
@@ -358,7 +365,14 @@ export function createNotesController() {
 					btn.append(node("span", "rev-tag", "current"));
 				}
 				btn.onclick = () => {
-					void run(() => openNote(detail.sessionId, detail.path, rev.id, false));
+					void run(() =>
+						openNote(
+							detail.sessionId,
+							detail.path,
+							rev.isCurrent ? "" : rev.id,
+							false,
+						),
+					);
 				};
 				return btn;
 			}),
@@ -405,7 +419,7 @@ export function createNotesController() {
 		renderRevisionsDrawer(detail);
 
 		// Render body non-destructively so live polling never resets scroll/selection.
-		const detailKey = `${detail.sessionId}\0${detail.path}\0${detail.revisionId}\0${detail.text.length}`;
+		const detailKey = `${detail.sessionId}\0${detail.path}\0${detail.revisionId}`;
 		const proseEl = $("note-prose");
 		const rawEl = $("note-raw");
 
@@ -422,10 +436,14 @@ export function createNotesController() {
 			$("note-diff").hidden = true;
 			rawEl.hidden = true;
 			proseEl.hidden = false;
-			if (renderedDetailKey !== detailKey) {
+			if (
+				renderedDetailKey !== detailKey ||
+				renderedDetailText !== detail.text
+			) {
 				const rendered = renderMarkdownInto(proseEl, detail.text);
 				currentHeadings = rendered.headings;
 				renderedDetailKey = detailKey;
+				renderedDetailText = detail.text;
 			}
 		}
 		renderOutline();
@@ -563,6 +581,27 @@ export function createNotesController() {
 			renderList();
 		}
 		if (ns.selectedSessionId && ns.selectedPath) {
+			const stillListed = ns.items.some(
+				(item) =>
+					item.sessionId === ns.selectedSessionId &&
+					item.path === ns.selectedPath,
+			);
+			// If the note was deleted on the branch (and Show deleted is off), move off it.
+			if (!stillListed && !ns.includeDeleted && !ns.query) {
+				if (ns.items[0]) {
+					await openNote(ns.items[0].sessionId, ns.items[0].path, "", false);
+				} else {
+					ns.detail = null;
+					ns.selectedSessionId = "";
+					ns.selectedPath = "";
+					ns.selectedRevisionId = "";
+					renderedDetailKey = "";
+					renderedDetailText = "";
+					renderEmptyReader();
+					syncHash();
+				}
+				return;
+			}
 			try {
 				const fresh = await api("/api/notes/read", {
 					sessionId: ns.selectedSessionId,
@@ -689,7 +728,8 @@ export function createNotesController() {
 		$("note-toggle-diff").onclick = toggleDiff;
 		$("note-toggle-revs").onclick = toggleRevisions;
 		$("note-toggle-outline").onclick = () => {
-			ns.outlineOpen = !ns.outlineOpen;
+			const wide = matchMedia("(min-width: 1360px)").matches;
+			ns.outlineOpen = !isOutlineVisible(wide);
 			renderOutline();
 		};
 		$("note-latest-btn").onclick = () => {
@@ -700,31 +740,37 @@ export function createNotesController() {
 
 	async function init(hasExplicitHashNote) {
 		wireEvents();
+		const requestedSessionId = ns.selectedSessionId;
+		const requestedPath = ns.selectedPath;
+		const requestedRevisionId = ns.selectedRevisionId;
 		// If URL deep-links to a note in another session, widen scope so it appears in the list.
 		if (
 			hasExplicitHashNote &&
-			ns.selectedSessionId &&
+			requestedSessionId &&
 			appState.meta &&
-			ns.selectedSessionId !== appState.meta.context.sessionId &&
+			requestedSessionId !== appState.meta.context.sessionId &&
 			ns.scope === "current"
 		) {
 			ns.scope = "all";
 		}
 		await loadNotesList({
-			autoSelect: true,
+			autoSelect: !hasExplicitHashNote,
 			explicitHashTarget: hasExplicitHashNote,
 		});
-		// If current session has 0 notes and no explicit hash note was requested, stay on Current
-		// so the user sees the clear empty panel + one-click Folder/All buttons.
-		if (hasExplicitHashNote && ns.selectedSessionId && ns.selectedPath) {
-			if (!ns.detail) {
-				await openNote(
-					ns.selectedSessionId,
-					ns.selectedPath,
-					ns.selectedRevisionId,
-					true,
-				);
-			}
+		// If an explicit deep-link target wasn't in the active list (e.g. a deleted note), open it directly.
+		if (
+			hasExplicitHashNote &&
+			requestedSessionId &&
+			requestedPath &&
+			(ns.selectedSessionId !== requestedSessionId ||
+				ns.selectedPath !== requestedPath)
+		) {
+			await openNote(
+				requestedSessionId,
+				requestedPath,
+				requestedRevisionId,
+				true,
+			);
 		}
 	}
 

@@ -26,10 +26,11 @@ export const appState = {
 		rawMode: false,
 		diffMode: false,
 		revisionsOpen: false,
-		outlineOpen: false,
+		outlineOpen: null,
 	},
 	board: {
 		initialized: false,
+		changed: false,
 		index: null,
 		board: "",
 		channel: "",
@@ -55,7 +56,6 @@ function parseScope(value) {
 
 let queue = Promise.resolve();
 export let busy = 0;
-export let changed = false;
 
 export function run(action) {
 	busy++;
@@ -154,11 +154,16 @@ export function same(a, b) {
 	return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
-export function setChanged(value) {
-	changed = value;
+export function syncRefreshButton() {
 	const btn = $("refresh");
-	btn.textContent = value ? "New activity · Refresh" : "Refresh";
-	btn.classList.toggle("has-updates", value);
+	const showPending = appState.tab === "board" && appState.board.changed;
+	btn.textContent = showPending ? "New activity · Refresh" : "Refresh";
+	btn.classList.toggle("has-updates", showPending);
+}
+
+export function setBoardChanged(value) {
+	appState.board.changed = value;
+	syncRefreshButton();
 }
 
 /** Resolve any raw session ID or `/<sessionId>` Board agent to a human label. */
@@ -183,6 +188,11 @@ export function initTheme() {
 	const saved = localStorage.getItem(THEME_KEY);
 	const theme = saved === "light" || saved === "dark" ? saved : "system";
 	applyTheme(theme, false);
+	matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+		if ((document.documentElement.dataset.theme || "system") === "system") {
+			applyTheme("system", false);
+		}
+	});
 }
 
 function resolvedTheme(theme) {
@@ -191,9 +201,10 @@ function resolvedTheme(theme) {
 }
 
 function applyTheme(theme, persist = true) {
-	document.documentElement.dataset.theme = theme;
-	if (persist) localStorage.setItem(THEME_KEY, theme);
 	const effective = resolvedTheme(theme);
+	document.documentElement.dataset.theme = theme;
+	document.documentElement.dataset.resolvedTheme = effective;
+	if (persist) localStorage.setItem(THEME_KEY, theme);
 	const btn = $("toggle-theme");
 	if (btn) {
 		btn.textContent = effective === "dark" ? "Light" : "Dark";

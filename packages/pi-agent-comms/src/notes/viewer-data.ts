@@ -190,12 +190,31 @@ export function createNotesViewerDataSource(
 				return;
 			serverLoading = true;
 			serverError = null;
-			void executeServerNotes(ctx, ownAgent, { action: "list", limit: 100 })
-				.then((raw) => {
+			// Page through comms server list using its closed schema (agent?, cursor?).
+			void (async () => {
+				const collected: ServerNoteEntry[] = [];
+				let cursor: string | undefined;
+				for (let page = 0; page < 10; page++) {
 					if (closed) return;
-					serverEntries = parseServerListEntries(raw, ownAgent);
-					serverLoaded = true;
-				})
+					const req: Record<string, unknown> = cursor
+						? { action: "list", cursor }
+						: { action: "list" };
+					const raw = await executeServerNotes(ctx, ownAgent, req);
+					collected.push(...parseServerListEntries(raw, ownAgent));
+					if (
+						raw["has_more"] === true &&
+						typeof raw["next_cursor"] === "string" &&
+						raw["next_cursor"].length > 0
+					) {
+						cursor = raw["next_cursor"];
+					} else {
+						break;
+					}
+				}
+				if (closed) return;
+				serverEntries = collected;
+				serverLoaded = true;
+			})()
 				.catch((error: unknown) => {
 					if (closed) return;
 					serverError = error instanceof Error ? error.message : String(error);
@@ -212,20 +231,37 @@ export function createNotesViewerDataSource(
 			if (serverContentCache.has(key) || pendingServerReads.has(key)) return;
 			const agent = sessionId.slice(SERVER_SESSION_PREFIX.length);
 			pendingServerReads.add(key);
-			void executeServerNotes(ctx, ownAgent, {
-				action: "read",
-				path: `${agent}/notes/${path}`,
-			})
-				.then((raw) => {
+			void (async () => {
+				const chunks: string[] = [];
+				let cursor: string | undefined;
+				for (let page = 0; page < 20; page++) {
 					if (closed) return;
-					const content =
+					const req: Record<string, unknown> = cursor
+						? { action: "read", path: `${agent}/notes/${path}`, cursor }
+						: { action: "read", path: `${agent}/notes/${path}` };
+					const raw = await executeServerNotes(ctx, ownAgent, req);
+					const piece =
 						typeof raw["content"] === "string"
 							? raw["content"]
 							: typeof raw["text"] === "string"
 								? raw["text"]
-								: JSON.stringify(raw, null, 2);
-					serverContentCache.set(key, content);
-				})
+								: chunks.length === 0
+									? JSON.stringify(raw, null, 2)
+									: "";
+					chunks.push(piece);
+					if (
+						raw["has_more"] === true &&
+						typeof raw["next_cursor"] === "string" &&
+						raw["next_cursor"].length > 0
+					) {
+						cursor = raw["next_cursor"];
+					} else {
+						break;
+					}
+				}
+				if (closed) return;
+				serverContentCache.set(key, chunks.join(""));
+			})()
 				.catch((error: unknown) => {
 					if (closed) return;
 					serverContentCache.set(

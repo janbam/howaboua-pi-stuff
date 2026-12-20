@@ -53,12 +53,13 @@ function post(row: Row): Post {
 /** The archive is opened read-only; no migrations, board creation or subscriptions. */
 export class Archive {
 	private db: DatabaseSync | undefined;
-	private readonly source: ViewSource;
+	private source: ViewSource;
 	private readonly instanceId: string;
 	private readonly stmtCache = new Map<string, StatementSync>();
 	private hasThreadStatuses = false;
 	private hasThreadSummaries = false;
 	private schemaVersion = 0;
+	private sourceEpoch = 0;
 
 	constructor(source: ViewSource) {
 		this.source = source;
@@ -133,16 +134,27 @@ export class Archive {
 		}
 	}
 
+	// FORK_MOD: refresh live sessionName on repeated /api/open without restarting daemon.
+	updateSource(patch: { sessionName?: string | null }): void {
+		if (
+			patch.sessionName !== undefined &&
+			patch.sessionName !== this.source.sessionName
+		) {
+			this.source = { ...this.source, sessionName: patch.sessionName };
+			this.sourceEpoch++;
+		}
+	}
+
 	versionToken(): string {
 		if (!this.db && existsSync(this.source.databasePath)) this.tryOpen();
-		if (!this.db) return `${this.instanceId}-empty`;
+		if (!this.db) return `${this.instanceId}-empty-${this.sourceEpoch}`;
 		const dataVersion = Number(
 			this.prepare("PRAGMA data_version")?.get()?.["data_version"] ?? 0,
 		);
 		const schemaVersion = Number(
 			this.prepare("PRAGMA schema_version")?.get()?.["schema_version"] ?? 0,
 		);
-		return `${this.instanceId}-${dataVersion}-${schemaVersion}`;
+		return `${this.instanceId}-${dataVersion}-${schemaVersion}-${this.sourceEpoch}`;
 	}
 
 	close(): void {

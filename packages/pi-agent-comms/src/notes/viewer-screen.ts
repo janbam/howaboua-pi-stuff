@@ -117,7 +117,7 @@ function createNotesViewerComponent(
 
 	// Reuse a single Markdown component across frames to preserve its internal render cache.
 	const markdown = new Markdown("", 0, 0, getMarkdownTheme());
-	let lastMarkdownKey = "";
+	let lastMarkdownText: string | undefined;
 	let cachedDetail: NoteDetail | null = null;
 	let cachedDiff: NoteDiffResponse | null = null;
 	let listData = data.list(scope, query);
@@ -295,10 +295,10 @@ function createNotesViewerComponent(
 			return rawLines.length ? rawLines : [theme.fg("dim", "(empty note)")];
 		}
 
-		const mdKey = `${cachedDetail.sessionId}\0${cachedDetail.path}\0${cachedDetail.revisionId}\0${cachedDetail.text.length}`;
-		if (mdKey !== lastMarkdownKey) {
-			markdown.setText(cachedDetail.text || "_(empty note)_");
-			lastMarkdownKey = mdKey;
+		const mdText = cachedDetail.text || "_(empty note)_";
+		if (mdText !== lastMarkdownText) {
+			markdown.setText(mdText);
+			lastMarkdownText = mdText;
 		}
 		return [...markdown.render(Math.max(10, width))];
 	}
@@ -382,6 +382,14 @@ function createNotesViewerComponent(
 		readerPageHeight = contentHeight;
 
 		const maxScroll = Math.max(0, bodyLines.length - contentHeight);
+		// Keep the highlighted revision row visible when navigating the revision picker.
+		if (revPickerOpen) {
+			const cursorLine = 3 + revCursor;
+			if (cursorLine < readerScroll) readerScroll = cursorLine;
+			else if (cursorLine >= readerScroll + contentHeight) {
+				readerScroll = cursorLine - contentHeight + 1;
+			}
+		}
 		readerScroll = Math.max(0, Math.min(readerScroll, maxScroll));
 
 		const out: string[] = [];
@@ -434,6 +442,7 @@ function createNotesViewerComponent(
 
 	return {
 		render(width: number): string[] {
+			if (width <= 0) return [];
 			lastRenderWidth = width;
 			const safeWidth = Math.max(20, width);
 			const rows = Math.max(14, tui.terminal.rows || 24);
@@ -502,7 +511,7 @@ function createNotesViewerComponent(
 				divider,
 				footer,
 				rule,
-			].map((line) => truncateToWidth(line, safeWidth, ""));
+			].map((line) => truncateToWidth(line, width, ""));
 		},
 
 		invalidate(): void {
@@ -594,11 +603,14 @@ function createNotesViewerComponent(
 
 			if (input === "w") {
 				const active = listData.notes[selectedIndex];
-				done(
-					active
-						? { kind: "web", sessionId: active.sessionId, path: active.path }
-						: { kind: "web" },
-				);
+				if (!active) {
+					done({ kind: "web" });
+					return;
+				}
+				const sessionId = active.sessionId.startsWith("server:")
+					? active.sessionId.slice("server:".length).replace(/^\/+/, "")
+					: active.sessionId;
+				done({ kind: "web", sessionId, path: active.path });
 				return;
 			}
 
@@ -618,6 +630,7 @@ function createNotesViewerComponent(
 					(rev) => rev.id === cachedDetail!.revisionId,
 				);
 				revCursor = currentIdx >= 0 ? currentIdx : 0;
+				readerScroll = 0;
 				if (!isWide) narrowMode = "reader";
 				focusPane = "reader";
 				tui.requestRender();

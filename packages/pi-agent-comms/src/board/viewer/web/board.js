@@ -15,7 +15,7 @@ import {
 	isNarrowViewport,
 	run,
 	same,
-	setChanged,
+	setBoardChanged,
 	syncHash,
 } from "./session.js";
 
@@ -303,7 +303,7 @@ export function createBoardController() {
 		clearConversation();
 		renderThreads();
 		$("threads").scrollTop = 0;
-		setChanged(false);
+		setBoardChanged(false);
 		// Auto-select first thread on desktop; never trap narrow viewports in detail view.
 		if (page.threads[0] && (!isNarrowViewport() || openFirstOnNarrow)) {
 			await openThread(page.threads[0].id, false, openFirstOnNarrow);
@@ -340,7 +340,7 @@ export function createBoardController() {
 				!same(page, bs.firstPage) ||
 				!same(conversation, bs.firstConversation)
 			) {
-				setChanged(true);
+				setBoardChanged(true);
 			}
 			return;
 		}
@@ -360,7 +360,7 @@ export function createBoardController() {
 		bs.replyPages = 1;
 		bs.firstPage = page;
 		bs.firstConversation = conversation;
-		setChanged(false);
+		setBoardChanged(false);
 	}
 
 	async function moreThreads() {

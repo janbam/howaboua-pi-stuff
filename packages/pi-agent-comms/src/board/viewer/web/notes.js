@@ -6,283 +6,303 @@ import {
 	renderMarkdownInto,
 	splitPath,
 } from "./markdown.js";
-import {
-	$,
-	api,
-	appState,
-	isNarrowViewport,
-	run,
-	same,
-	syncHash,
-} from "./session.js";
+import { $, api, appState, displayLabel, run, syncHash } from "./session.js";
 
-/** Create the Notes workspace controller (scopes, live search, reader, revisions, diff, outline). */
+const UNASSIGNED_FOLDER = "__unassigned__";
+const PAGE_SIZE = 25;
+const SOFT_CAP_THRESHOLD_PX = 560;
+
+/**
+ * Create the Notes workspace controller supporting three views:
+ * - `all`: chronological full-content stream across all projects
+ * - `projects`: alphabetical collapsible projects with truncated click-to-expand notes
+ * - `current`: focused view targeting a chosen project (cwd) or session
+ */
 export function createNotesController() {
 	const ns = appState.notes;
-	let searchTimer = null;
-	let renderedDetailKey = "";
-	let renderedDetailText = "";
-	let renderedDiffKey = "";
-	let currentHeadings = [];
+	let filterTimer = null;
+	let allSessionsCache = [];
+	let lastFetchSignature = "";
+	let kbdFocusIndex = -1;
 
-	function updateScopeButtons() {
-		for (const btn of document.querySelectorAll(".scope-btn")) {
-			const scope = btn.dataset.scope;
-			btn.setAttribute("aria-selected", String(ns.scope === scope));
+	// Per-note interactive UI state preserved across refreshes.
+	const cardStates = new Map();
+	// Expanded project keys in Projects view (when no search filters are active).
+	const expandedProjects = new Set();
+	// Manually collapsed project keys while search filters are active.
+	const collapsedWhileFiltering = new Set();
+
+	function noteKey(sessionId, path) {
+		return `${sessionId}\0${path}`;
+	}
+
+	function getCardState(sessionId, path) {
+		const key = noteKey(sessionId, path);
+		let state = cardStates.get(key);
+		if (!state) {
+			state = {
+				expandedInProjects: false,
+				expandedInCurrent: null,
+				expandedFull: false,
+				rawMode: false,
+				diffMode: false,
+				revisionsOpen: false,
+				selectedRevisionId: "",
+				hydratedText: null,
+				hydratedRevisionId: "",
+				detail: null,
+				detailRevisionId: "",
+				diff: null,
+			};
+			cardStates.set(key, state);
 		}
-		for (const [scope, count] of Object.entries(ns.counts)) {
-			const el = document.querySelector(`[data-scope-count="${scope}"]`);
-			if (el) el.textContent = String(count);
+		return state;
+	}
+
+	function hasActiveFilters() {
+		return Boolean(
+			ns.filters.content || ns.filters.path || ns.filters.project,
+		);
+	}
+
+	function launchingTarget() {
+		const ctx = appState.meta?.context;
+		if (!ctx) return { kind: "session", sessionId: "", label: "Current session" };
+		return {
+			kind: "session",
+			sessionId: ctx.sessionId,
+			label: ctx.sessionName || "Current session",
+			folder: ctx.folder ?? null,
+			folderLabel: appState.meta?.folderLabel ?? null,
+		};
+	}
+
+	function ensureCurrentTarget() {
+		if (!ns.currentTarget) {
+			ns.currentTarget = launchingTarget();
+			return;
 		}
+		// Hydrate label when restored from a minimal URL hash.
+		if (!ns.currentTarget.label) {
+			if (ns.currentTarget.kind === "project") {
+				ns.currentTarget.label = folderBaseLabel(ns.currentTarget.folder);
+			} else if (ns.currentTarget.kind === "session") {
+				const known = allSessionsCache.find(
+					(s) => s.id === ns.currentTarget.sessionId,
+				);
+				ns.currentTarget.label =
+					known?.label ||
+					displayLabel(ns.currentTarget.sessionId) ||
+					"Current session";
+				if (known) {
+					ns.currentTarget.folder = known.folder;
+					ns.currentTarget.folderLabel = known.folderLabel;
+				}
+			}
+		}
+	}
+
+	function folderBaseLabel(folder) {
+		if (!folder || folder === UNASSIGNED_FOLDER) return "Unassigned";
+		const trimmed = folder.replace(/\/+$/, "");
+		const idx = trimmed.lastIndexOf("/");
+		return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;
+	}
+
+	/** Produce a parent/base disambiguator when multiple distinct cwds share a basename. */
+	function disambiguatedProjectLabel(folder, duplicateBasenames) {
+		if (!folder || folder === UNASSIGNED_FOLDER) return "Unassigned";
+		const base = folderBaseLabel(folder);
+		if (!duplicateBasenames.has(base)) return base;
+		const parts = folder.replace(/\/+$/, "").split("/").filter(Boolean);
+		return parts.length >= 2 ? `${parts.at(-2)}/${parts.at(-1)}` : base;
+	}
+
+	function sessionDisplayChip(item) {
+		if (item.sessionName) return item.sessionName;
+		if (item.sessionId === appState.meta?.context?.sessionId) {
+			return "Current session";
+		}
+		// Avoid repeating the project name inside the session chip when no custom name exists.
+		const idx = item.sessionLabel.indexOf(" · ");
+		if (idx >= 0) return `Session · ${item.sessionLabel.slice(idx + 3)}`;
+		return item.sessionLabel;
+	}
+
+	function updateModeButtons() {
+		for (const btn of document.querySelectorAll(".mode-btn")) {
+			btn.setAttribute("aria-selected", String(btn.dataset.mode === ns.mode));
+		}
+		const countAll = document.querySelector('[data-mode-count="all"]');
+		if (countAll) countAll.textContent = String(ns.counts.all);
+		const countProjects = document.querySelector(
+			'[data-mode-count="projects"]',
+		);
+		if (countProjects) countProjects.textContent = String(ns.counts.projects);
+		const countCurrent = document.querySelector('[data-mode-count="current"]');
+		if (countCurrent) countCurrent.textContent = String(ns.counts.current);
+
 		const tabBadge = $("tab-notes-count");
 		if (tabBadge) {
-			const count = ns.counts.current || ns.counts.folder || ns.counts.all;
-			tabBadge.textContent = String(count);
-			tabBadge.hidden = count === 0;
+			tabBadge.textContent = String(ns.counts.all);
+			tabBadge.hidden = ns.counts.all === 0;
 		}
 	}
 
-	function renderSessionFilter() {
-		const wrap = $("notes-session-wrap");
-		const select = $("notes-session-filter");
-		if (ns.scope === "current" || ns.sessions.length <= 1) {
-			wrap.hidden = true;
-			return;
-		}
-		wrap.hidden = false;
-		const options = [
-			{ id: "", label: `All sessions (${ns.sessions.length})` },
-			...ns.sessions.map((s) => ({
-				id: s.id,
-				label: `${s.label} (${s.noteCount})`,
-			})),
-		];
-		const sig = JSON.stringify(options);
-		if (select.dataset.options !== sig) {
-			select.replaceChildren(
-				...options.map((opt) => {
-					const el = node("option", "", opt.label);
-					el.value = opt.id;
-					return el;
-				}),
-			);
-			select.dataset.options = sig;
-		}
-		select.value = ns.sessionId;
-	}
-
-	function buildNoteItem(item) {
-		const btn = node(
-			"button",
-			`note-item${item.deleted ? " is-deleted" : ""}`,
-		);
-		btn.type = "button";
-		btn.role = "option";
-		btn.dataset.sessionId = item.sessionId;
-		btn.dataset.path = item.path;
-		const selected =
-			ns.selectedSessionId === item.sessionId && ns.selectedPath === item.path;
-		btn.setAttribute("aria-selected", String(selected));
-
-		const top = node("div", "note-item-top");
-		const pathWrap = node("span", "note-item-path");
-		const { dir, file } = splitPath(item.path);
-		if (dir) pathWrap.append(node("span", "path-dir", dir));
-		pathWrap.append(node("span", "path-file", file));
-		pathWrap.title = item.path;
-		top.append(pathWrap);
-
-		if (item.deleted) {
-			top.append(node("span", "deleted-badge", "deleted"));
-		} else if (item.revisionCount > 1) {
-			top.append(node("span", "rev-badge", `v${item.revisionCount}`));
-		}
-		btn.append(top);
-
-		if (item.snippets && item.snippets.length > 0) {
-			for (const snippet of item.snippets) {
-				btn.append(node("div", "note-item-snippet", snippet));
-			}
-		} else if (item.preview) {
-			btn.append(node("p", "note-item-preview", item.preview));
-		}
-
-		const foot = node("div", "note-item-foot");
-		foot.append(node("span", "", formatMinuteDate(item.updatedAt)));
-		foot.append(node("span", "", formatBytes(item.bytes)));
-		if (item.matchCount) {
-			foot.append(
-				node(
-					"span",
-					"spacer",
-					`${item.matchCount} ${item.matchCount === 1 ? "hit" : "hits"}`,
-				),
+	function updateToolbarControls(visibleProjectGroups = []) {
+		const sortGroup = $("projects-sort-group");
+		const toggleAllBtn = $("notes-toggle-all");
+		sortGroup.hidden = ns.mode !== "projects";
+		for (const btn of sortGroup.querySelectorAll(".mini-seg-btn")) {
+			btn.setAttribute(
+				"aria-pressed",
+				String(btn.dataset.sort === ns.projectsSort),
 			);
 		}
-		btn.append(foot);
 
-		btn.onclick = () => {
-			void run(() => openNote(item.sessionId, item.path, "", true));
-		};
-		return btn;
-	}
-
-	function renderList() {
-		const container = $("notes-list");
-		$("notes-total").textContent =
-			`${ns.items.length} ${ns.items.length === 1 ? "note" : "notes"}`;
-
-		if (!ns.items.length) {
-			const msg = ns.query
-				? `No notes match "${ns.query}".`
-				: ns.scope === "current"
-					? "No notes saved in this session yet."
-					: "No notes found in this scope.";
-			const empty = node("div", "empty", msg);
-			container.replaceChildren(empty);
-			return;
-		}
-
-		const elements = [];
-		if (ns.scope === "current") {
-			for (const item of ns.items) elements.push(buildNoteItem(item));
+		if (ns.mode === "projects" && visibleProjectGroups.length > 0) {
+			const allExpanded = visibleProjectGroups.every((g) =>
+				isProjectExpanded(g.key),
+			);
+			toggleAllBtn.hidden = false;
+			toggleAllBtn.textContent = allExpanded ? "Collapse all" : "Expand all";
+		} else if (ns.mode === "current" && ns.currentItems.length > 1) {
+			const anyExpanded = ns.currentItems.some((item) =>
+				isNoteExpandedInCurrent(item),
+			);
+			toggleAllBtn.hidden = false;
+			toggleAllBtn.textContent = anyExpanded ? "Collapse all" : "Expand all";
 		} else {
-			// Group items by session while preserving newest-first session order.
-			const groups = new Map();
-			for (const item of ns.items) {
-				let group = groups.get(item.sessionId);
-				if (!group) {
-					group = {
-						sessionId: item.sessionId,
-						label: item.sessionLabel,
-						folderLabel: item.folderLabel,
-						items: [],
-					};
-					groups.set(item.sessionId, group);
-				}
-				group.items.push(item);
-			}
-			for (const group of groups.values()) {
-				const header = node("div", "notes-group-header");
-				const title = node("span", "notes-group-title", group.label);
-				title.title = group.sessionId;
-				const metaText =
-					ns.scope === "all" &&
-					group.folderLabel &&
-					!group.label.includes(group.folderLabel)
-						? `${group.folderLabel} · ${group.items.length}`
-						: String(group.items.length);
-				header.append(title, node("span", "notes-group-meta", metaText));
-				elements.push(header);
-				for (const item of group.items) elements.push(buildNoteItem(item));
-			}
+			toggleAllBtn.hidden = true;
 		}
-		container.replaceChildren(...elements);
+
+		$("notes-filters-clear").hidden = !hasActiveFilters();
 	}
 
-	function renderEmptyReader() {
-		$("notes-article").hidden = true;
-		$("note-outline").hidden = true;
-		const empty = $("notes-empty");
-		empty.hidden = false;
-
-		const heading = node(
-			"h3",
-			"",
-			ns.scope === "current"
-				? "No notes in the current session yet"
-				: "Select a note to read",
-		);
-		const desc = node(
-			"p",
-			"",
-			ns.scope === "current"
-				? "Notes saved on this branch will appear here automatically."
-				: "Pick a note from the list on the left, or press / to filter across sessions.",
-		);
-		const actions = node("div", "empty-actions");
-		if (ns.scope === "current" && ns.counts.folder > 0) {
-			const folderBtn = node(
-				"button",
-				"tool-btn accent-btn",
-				`Browse this folder (${ns.counts.folder})`,
-			);
-			folderBtn.type = "button";
-			folderBtn.onclick = () => void run(() => setScope("folder"));
-			actions.append(folderBtn);
+	function syncFilterInputsFromState() {
+		const map = [
+			["notes-filter-content", "notes-filter-content-clear", ns.filters.content],
+			["notes-filter-path", "notes-filter-path-clear", ns.filters.path],
+			["notes-filter-project", "notes-filter-project-clear", ns.filters.project],
+		];
+		for (const [inputId, clearId, value] of map) {
+			const input = $(inputId);
+			if (input.value !== value) input.value = value;
+			$(clearId).hidden = !value;
 		}
-		if (ns.scope !== "all" && ns.counts.all > ns.counts[ns.scope]) {
-			const allBtn = node(
-				"button",
-				"tool-btn",
-				`Browse all sessions (${ns.counts.all})`,
-			);
-			allBtn.type = "button";
-			allBtn.onclick = () => void run(() => setScope("all"));
-			actions.append(allBtn);
-		}
-		empty.replaceChildren(
-			heading,
-			desc,
-			...(actions.childElementCount ? [actions] : []),
-		);
+		$("notes-filters-clear").hidden = !hasActiveFilters();
 	}
 
-	function isOutlineVisible(wide) {
-		if (ns.rawMode || ns.diffMode || currentHeadings.length < 2) return false;
-		if (ns.outlineOpen !== null) return ns.outlineOpen;
-		return wide && currentHeadings.length >= 3;
+	function isProjectExpanded(projectKey) {
+		if (hasActiveFilters()) return !collapsedWhileFiltering.has(projectKey);
+		return expandedProjects.has(projectKey);
 	}
 
-	function renderOutline() {
-		const outlineEl = $("note-outline");
-		const toggleBtn = $("note-toggle-outline");
-		const hasOutline =
-			!ns.rawMode && !ns.diffMode && currentHeadings.length >= 2;
-		const wide = matchMedia("(min-width: 1360px)").matches;
-		const show = isOutlineVisible(wide);
-		toggleBtn.hidden = !hasOutline;
-		toggleBtn.setAttribute("aria-pressed", String(show));
-
-		if (!hasOutline) {
-			outlineEl.hidden = true;
-			outlineEl.classList.remove("force-open");
-			return;
+	function setProjectExpanded(projectKey, open) {
+		if (hasActiveFilters()) {
+			if (open) collapsedWhileFiltering.delete(projectKey);
+			else collapsedWhileFiltering.add(projectKey);
+		} else {
+			if (open) expandedProjects.add(projectKey);
+			else expandedProjects.delete(projectKey);
 		}
-		outlineEl.hidden = !show;
-		outlineEl.classList.toggle("force-open", !wide && show);
-		if (!show) return;
-
-		const list = $("note-outline-list");
-		list.replaceChildren(
-			...currentHeadings.map((h) => {
-				const btn = node("button", `outline-link level-${h.level}`, h.text);
-				btn.type = "button";
-				btn.title = h.text;
-				btn.onclick = () => {
-					h.element.scrollIntoView({ behavior: "smooth", block: "start" });
-					if (!wide) {
-						ns.outlineOpen = false;
-						renderOutline();
-					}
-				};
-				return btn;
-			}),
-		);
 	}
 
-	function renderDiffView() {
-		const diffEl = $("note-diff");
-		const diff = ns.diff;
-		if (!ns.diffMode || !diff) {
-			diffEl.hidden = true;
-			return;
-		}
-		diffEl.hidden = false;
-		const key = `${diff.sessionId}\0${diff.path}\0${diff.fromRevisionId ?? ""}\0${diff.toRevisionId}\0${diff.additions}\0${diff.deletions}`;
-		if (renderedDiffKey === key) return;
-		renderedDiffKey = key;
+	function isNoteExpandedInCurrent(item) {
+		const state = getCardState(item.sessionId, item.path);
+		if (state.expandedInCurrent !== null) return state.expandedInCurrent;
+		return !ns.currentCompact;
+	}
 
+	async function ensureNoteDetail(item, revisionId = "") {
+		const state = getCardState(item.sessionId, item.path);
+		const wantRev = revisionId || state.selectedRevisionId || "";
+		if (
+			state.detail &&
+			state.detailRevisionId === item.revisionId &&
+			(wantRev ? state.detail.revisionId === wantRev : true)
+		) {
+			return state.detail;
+		}
+		const detail = await api("/api/notes/read", {
+			sessionId: item.sessionId,
+			path: item.path,
+			revisionId: wantRev,
+		});
+		state.detail = detail;
+		state.detailRevisionId = item.revisionId;
+		state.hydratedText = detail.text;
+		state.hydratedRevisionId = item.revisionId;
+		state.selectedRevisionId = wantRev ? detail.revisionId : "";
+		return detail;
+	}
+
+	/** Resolve full body text from detail, hydrated project cache, or list payload. */
+	function resolvedCardText(item, state) {
+		if (state.detail) return state.detail.text;
+		if (
+			state.hydratedText !== null &&
+			state.hydratedRevisionId === item.revisionId
+		) {
+			return state.hydratedText;
+		}
+		return item.text;
+	}
+
+	async function ensureNoteDiff(item) {
+		const state = getCardState(item.sessionId, item.path);
+		const detail = await ensureNoteDetail(item, state.selectedRevisionId);
+		const targetRevId = detail.revisionId;
+		if (state.diff && state.diff.toRevisionId === targetRevId) {
+			return state.diff;
+		}
+		state.diff = await api("/api/notes/diff", {
+			sessionId: item.sessionId,
+			path: item.path,
+			to: targetRevId,
+		});
+		return state.diff;
+	}
+
+	async function focusCurrentProject(folder, label) {
+		const normalized = folder || UNASSIGNED_FOLDER;
+		ns.currentTarget = {
+			kind: "project",
+			folder: normalized,
+			label: label || folderBaseLabel(normalized),
+		};
+		ns.currentCompact = false;
+		ns.mode = "current";
+		resetCurrentCardOverrides();
+		syncHash();
+		$("notes-scroll").scrollTop = 0;
+		await loadActiveMode(true);
+	}
+
+	async function focusCurrentSession(sessionId, sessionLabel, folder, folderLabel) {
+		ns.currentTarget = {
+			kind: "session",
+			sessionId,
+			label: sessionLabel || displayLabel(sessionId),
+			folder: folder ?? null,
+			folderLabel: folderLabel ?? null,
+		};
+		ns.currentCompact = false;
+		ns.mode = "current";
+		resetCurrentCardOverrides();
+		syncHash();
+		$("notes-scroll").scrollTop = 0;
+		await loadActiveMode(true);
+	}
+
+	function resetCurrentCardOverrides() {
+		for (const state of cardStates.values()) {
+			state.expandedInCurrent = null;
+		}
+	}
+
+	function buildDiffElement(diff) {
+		const diffEl = node("div", "note-diff");
 		const summary = node("div", "diff-summary");
 		const label = diff.fromVersion
 			? `Comparing v${diff.fromVersion} → v${diff.toVersion}`
@@ -294,493 +314,1363 @@ export function createNotesController() {
 			node("span", "diff-del-count", `-${diff.deletions}`),
 		);
 		summary.append(counts);
+		diffEl.append(summary);
 
-		const parts = [summary];
 		if (!diff.hunks.length) {
-			parts.push(node("div", "empty", "No line differences between these revisions."));
-		} else {
-			for (const hunk of diff.hunks) {
-				parts.push(
+			diffEl.append(
+				node("div", "empty", "No line differences between these revisions."),
+			);
+			return diffEl;
+		}
+
+		for (const hunk of diff.hunks) {
+			diffEl.append(
+				node(
+					"div",
+					"diff-hunk-head",
+					`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`,
+				),
+			);
+			const table = node("div", "diff-table");
+			for (const line of hunk.lines) {
+				const row = node("div", `diff-line kind-${line.kind}`);
+				row.append(
+					node("span", "diff-ln", line.oldLine ? String(line.oldLine) : ""),
+					node("span", "diff-ln", line.newLine ? String(line.newLine) : ""),
 					node(
-						"div",
-						"diff-hunk-head",
-						`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`,
+						"span",
+						"diff-sigil",
+						line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ",
 					),
+					node("span", "diff-text", line.text),
 				);
-				const table = node("div", "diff-table");
-				for (const line of hunk.lines) {
-					const row = node("div", `diff-line kind-${line.kind}`);
-					row.append(
-						node("span", "diff-ln", line.oldLine ? String(line.oldLine) : ""),
-						node("span", "diff-ln", line.newLine ? String(line.newLine) : ""),
-						node(
-							"span",
-							"diff-sigil",
-							line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ",
-						),
-						node("span", "diff-text", line.text),
-					);
-					table.append(row);
-				}
-				parts.push(table);
+				table.append(row);
 			}
+			diffEl.append(table);
 		}
-		diffEl.replaceChildren(...parts);
+		return diffEl;
 	}
 
-	function renderRevisionsDrawer(detail) {
-		const drawer = $("note-revisions");
-		const toggleBtn = $("note-toggle-revs");
+	function buildRevisionsDrawer(item, state, onCardMutate) {
+		const detail = state.detail;
+		if (!state.revisionsOpen || !detail) return null;
+
+		const drawer = node("section", "revisions-drawer");
+		drawer.setAttribute("aria-label", "Note revisions");
 		const total = detail.revisions.length;
-		toggleBtn.textContent = `v${detail.version}/${total}`;
-		toggleBtn.setAttribute("aria-expanded", String(ns.revisionsOpen));
-
-		const activeRev = detail.revisions.find((r) => r.isCurrent);
-		const viewingOlder = Boolean(activeRev && activeRev.id !== detail.revisionId);
-		const olderBanner = $("note-older-banner");
-		olderBanner.hidden = !viewingOlder;
-		if (viewingOlder) {
-			$("note-older-text").textContent =
-				`Viewing older revision v${detail.version} of v${total} (${formatMinuteDate(detail.updatedAt)}).`;
-		}
-
-		drawer.hidden = !ns.revisionsOpen;
-		if (!ns.revisionsOpen) return;
-
-		$("note-revisions-summary").textContent =
-			`${total} ${total === 1 ? "revision" : "revisions"}`;
-		$("note-revisions-list").replaceChildren(
-			...detail.revisions.map((rev) => {
-				const btn = node("button", "rev-row");
-				btn.type = "button";
-				btn.setAttribute("aria-current", String(rev.id === detail.revisionId));
-				btn.append(
-					node("span", "rev-version", `v${rev.version}`),
-					node("span", "", formatMinuteDate(rev.updatedAt)),
-					node("span", "muted-count", formatBytes(rev.bytes)),
-				);
-				if (rev.mode === "delete") {
-					btn.append(node("span", "deleted-badge", "deleted"));
-				} else if (rev.isCurrent) {
-					btn.append(node("span", "rev-tag", "current"));
-				}
-				btn.onclick = () => {
-					void run(() =>
-						openNote(
-							detail.sessionId,
-							detail.path,
-							rev.isCurrent ? "" : rev.id,
-							false,
-						),
-					);
-				};
-				return btn;
-			}),
+		const head = node("div", "revisions-head");
+		head.append(
+			node("strong", "", "Revisions"),
+			node(
+				"span",
+				"muted-count",
+				`${total} ${total === 1 ? "revision" : "revisions"}`,
+			),
 		);
+		drawer.append(head);
+
+		const list = node("div", "revisions-list");
+		for (const rev of detail.revisions) {
+			const btn = node("button", "rev-row");
+			btn.type = "button";
+			btn.setAttribute("aria-current", String(rev.id === detail.revisionId));
+			btn.append(
+				node("span", "rev-version", `v${rev.version}`),
+				node("span", "", formatMinuteDate(rev.updatedAt)),
+				node("span", "muted-count", formatBytes(rev.bytes)),
+			);
+			if (rev.mode === "delete") {
+				btn.append(node("span", "deleted-badge", "deleted"));
+			} else if (rev.isCurrent) {
+				btn.append(node("span", "rev-tag", "current"));
+			}
+			btn.onclick = () => {
+				void run(async () => {
+					state.selectedRevisionId = rev.isCurrent ? "" : rev.id;
+					state.detail = null;
+					state.diff = null;
+					await ensureNoteDetail(item, state.selectedRevisionId);
+					if (state.diffMode) await ensureNoteDiff(item);
+					onCardMutate();
+				});
+			};
+			list.append(btn);
+		}
+		drawer.append(list);
+		return drawer;
 	}
 
-	function renderDetail() {
-		const detail = ns.detail;
-		if (!detail) {
-			renderEmptyReader();
-			return;
-		}
-		$("notes-empty").hidden = true;
-		$("notes-article").hidden = false;
-		$("notes-mobile-title").textContent = detail.path;
+	/**
+	 * Build a full inline editorial note card used in All Notes, Current (full),
+	 * and expanded rows inside Projects.
+	 */
+	function buildNoteCard(item, options = {}) {
+		const {
+			showProjectPill = true,
+			allowSoftCap = true,
+			collapsibleHeader = false,
+			onCollapse = null,
+		} = options;
 
-		// Header path & metadata.
-		const pathEl = $("note-path");
-		const { dir, file } = splitPath(detail.path);
-		pathEl.replaceChildren(
-			...(dir ? [node("span", "path-dir", dir)] : []),
-			node("span", "path-file", file),
+		const state = getCardState(item.sessionId, item.path);
+		const key = noteKey(item.sessionId, item.path);
+		const isHighlighted = ns.highlightNoteKey === key;
+
+		const card = node(
+			"article",
+			`note-card focus-target${item.deleted ? " is-deleted" : ""}${isHighlighted ? " is-highlighted" : ""}`,
 		);
+		card.dataset.noteKey = key;
+
+		const rerenderCard = () => {
+			if (!card.isConnected) return;
+			const next = buildNoteCard(item, options);
+			card.replaceWith(next);
+		};
+
+		// Card Header
+		const header = node("header", "note-card-head");
+		const topRow = node("div", "note-card-top");
+		const titleCluster = node("div", "note-card-title-cluster");
+
+		if (collapsibleHeader) {
+			const collapseBtn = node("button", "note-collapse-btn", "▾");
+			collapseBtn.type = "button";
+			collapseBtn.title = "Collapse note";
+			collapseBtn.setAttribute("aria-expanded", "true");
+			collapseBtn.onclick = () => onCollapse?.();
+			titleCluster.append(collapseBtn);
+		}
+
+		if (showProjectPill) {
+			const projLabel = item.folderLabel ?? "Unassigned";
+			const projBtn = node("button", "project-pill", projLabel);
+			projBtn.type = "button";
+			projBtn.title = item.folder
+				? `Focus project ${item.folder} in Current`
+				: "Focus Unassigned notes in Current";
+			projBtn.onclick = (event) => {
+				event.stopPropagation();
+				void run(() => focusCurrentProject(item.folder, projLabel));
+			};
+			titleCluster.append(projBtn);
+		}
+
+		const pathHeading = node("h3", "note-card-path");
+		const { dir, file } = splitPath(item.path);
+		if (dir) pathHeading.append(node("span", "path-dir", dir));
+		pathHeading.append(node("span", "path-file", file));
+		pathHeading.title = item.path;
+		if (collapsibleHeader) {
+			pathHeading.classList.add("is-clickable");
+			pathHeading.onclick = () => onCollapse?.();
+		}
+		titleCluster.append(pathHeading);
+
+		const activeVersion = state.detail?.version ?? item.revisionCount;
+		const totalRevs = state.detail?.revisions.length ?? item.revisionCount;
+		const isLatestVersion = state.detail
+			? Boolean(
+					state.detail.revisions.find((r) => r.id === state.detail.revisionId)
+						?.isCurrent,
+				) || activeVersion === totalRevs
+			: true;
+		if (totalRevs > 1) {
+			const revLabel = isLatestVersion
+				? `v${activeVersion}`
+				: `v${activeVersion}/${totalRevs}`;
+			const revBtn = node("button", "rev-pill-btn", revLabel);
+			revBtn.type = "button";
+			revBtn.setAttribute("aria-expanded", String(state.revisionsOpen));
+			revBtn.title = "Toggle revision history";
+			revBtn.onclick = () => {
+				void run(async () => {
+					state.revisionsOpen = !state.revisionsOpen;
+					if (state.revisionsOpen) await ensureNoteDetail(item);
+					rerenderCard();
+				});
+			};
+			titleCluster.append(revBtn);
+		}
+
+		if (item.deleted) {
+			titleCluster.append(node("span", "deleted-badge", "deleted"));
+		}
+
+		topRow.append(titleCluster);
+		header.append(topRow);
+
+		// Second row: session/date metadata on the left, compact action buttons on the right
+		const metaRow = node("div", "note-card-meta-row");
+		const metaStrip = node("div", "note-meta-strip");
+		const sessionBtn = node("button", "meta-link-btn", sessionDisplayChip(item));
+		sessionBtn.type = "button";
+		sessionBtn.title = `Focus session ${item.sessionLabel} (${item.sessionId}) in Current`;
+		sessionBtn.onclick = (event) => {
+			event.stopPropagation();
+			void run(() =>
+				focusCurrentSession(
+					item.sessionId,
+					item.sessionLabel,
+					item.folder,
+					item.folderLabel,
+				),
+			);
+		};
+		metaStrip.append(sessionBtn);
 
 		const metaParts = [
-			detail.sessionLabel,
-			...(detail.folderLabel && !detail.sessionLabel.includes(detail.folderLabel)
-				? [detail.folderLabel]
+			`Updated ${formatMinuteDate(state.detail?.updatedAt ?? item.updatedAt)}`,
+			formatBytes(state.detail?.bytes ?? item.bytes),
+			...(item.matchCount
+				? [`${item.matchCount} ${item.matchCount === 1 ? "hit" : "hits"}`]
 				: []),
-			`Updated ${formatMinuteDate(detail.updatedAt)}`,
-			formatBytes(detail.bytes),
-			detail.mode === "delete" ? "Deleted revision" : `v${detail.version}`,
 		];
-		const metaEl = $("note-meta");
-		const metaNodes = [];
-		metaParts.forEach((part, idx) => {
-			if (idx > 0) metaNodes.push(node("span", "meta-sep", "·"));
-			metaNodes.push(node("span", "", part));
-		});
-		metaEl.replaceChildren(...metaNodes);
+		for (const part of metaParts) {
+			metaStrip.append(node("span", "meta-sep", "·"), node("span", "", part));
+		}
 
-		$("note-toggle-raw").setAttribute("aria-pressed", String(ns.rawMode));
-		$("note-toggle-diff").setAttribute("aria-pressed", String(ns.diffMode));
-		renderRevisionsDrawer(detail);
+		const toolbar = node("div", "note-toolbar");
+		const resolvedText = resolvedCardText(item, state);
+		const activeText = resolvedText ?? "";
 
-		// Render body non-destructively so live polling never resets scroll/selection.
-		const detailKey = `${detail.sessionId}\0${detail.path}\0${detail.revisionId}`;
-		const proseEl = $("note-prose");
-		const rawEl = $("note-raw");
+		const copyMdBtn = node("button", "tool-btn", "Copy MD");
+		copyMdBtn.type = "button";
+		copyMdBtn.title = "Copy raw Markdown";
+		copyMdBtn.onclick = () => {
+			void run(async () => {
+				const text =
+					resolvedCardText(item, state) ?? (await ensureNoteDetail(item)).text;
+				await copyWithFeedback(text, copyMdBtn, "Copy MD");
+			});
+		};
 
-		if (ns.diffMode) {
-			proseEl.hidden = true;
-			rawEl.hidden = true;
-			renderDiffView();
-		} else if (ns.rawMode) {
-			$("note-diff").hidden = true;
-			proseEl.hidden = true;
-			rawEl.hidden = false;
-			if (rawEl.textContent !== detail.text) rawEl.textContent = detail.text;
-		} else {
-			$("note-diff").hidden = true;
-			rawEl.hidden = true;
-			proseEl.hidden = false;
-			if (
-				renderedDetailKey !== detailKey ||
-				renderedDetailText !== detail.text
-			) {
-				const rendered = renderMarkdownInto(proseEl, detail.text);
-				currentHeadings = rendered.headings;
-				renderedDetailKey = detailKey;
-				renderedDetailText = detail.text;
+		const copyPathBtn = node("button", "tool-btn", "Path");
+		copyPathBtn.type = "button";
+		copyPathBtn.title = `Copy canonical path (${item.canonicalPath})`;
+		copyPathBtn.onclick = () => {
+			void copyWithFeedback(item.canonicalPath, copyPathBtn, "Path");
+		};
+
+		const rawBtn = node("button", "tool-btn", "Raw");
+		rawBtn.type = "button";
+		rawBtn.setAttribute("aria-pressed", String(state.rawMode));
+		rawBtn.title = "Toggle Raw Markdown";
+		rawBtn.onclick = () => {
+			void run(async () => {
+				state.rawMode = !state.rawMode;
+				if (state.rawMode) {
+					state.diffMode = false;
+					if (resolvedCardText(item, state) === undefined) {
+						await ensureNoteDetail(item);
+					}
+				}
+				rerenderCard();
+			});
+		};
+
+		const diffBtn = node("button", "tool-btn", "Diff");
+		diffBtn.type = "button";
+		diffBtn.setAttribute("aria-pressed", String(state.diffMode));
+		diffBtn.title = "Compare with previous revision";
+		diffBtn.onclick = () => {
+			void run(async () => {
+				state.diffMode = !state.diffMode;
+				if (state.diffMode) {
+					state.rawMode = false;
+					await ensureNoteDiff(item);
+				}
+				rerenderCard();
+			});
+		};
+
+		toolbar.append(copyMdBtn, copyPathBtn, rawBtn, diffBtn);
+		metaRow.append(metaStrip, toolbar);
+		header.append(metaRow);
+		card.append(header);
+
+		// Older revision banner if viewing a historical revision
+		if (state.detail) {
+			const activeRev = state.detail.revisions.find((r) => r.isCurrent);
+			const viewingOlder = Boolean(
+				activeRev && activeRev.id !== state.detail.revisionId,
+			);
+			if (viewingOlder) {
+				const banner = node("div", "older-rev-banner");
+				banner.append(
+					node(
+						"span",
+						"",
+						`Viewing older revision v${state.detail.version} of v${state.detail.revisions.length} (${formatMinuteDate(state.detail.updatedAt)}).`,
+					),
+				);
+				const latestBtn = node(
+					"button",
+					"tool-btn accent-btn",
+					"Return to latest",
+				);
+				latestBtn.type = "button";
+				latestBtn.onclick = () => {
+					void run(async () => {
+						state.selectedRevisionId = "";
+						state.detail = null;
+						state.diff = null;
+						await ensureNoteDetail(item, "");
+						if (state.diffMode) await ensureNoteDiff(item);
+						rerenderCard();
+					});
+				};
+				banner.append(latestBtn);
+				card.append(banner);
 			}
 		}
-		renderOutline();
+
+		// Inline revisions drawer
+		const revDrawer = buildRevisionsDrawer(item, state, rerenderCard);
+		if (revDrawer) card.append(revDrawer);
+
+		// Body surface (diff | raw | loading | deleted | rendered prose)
+		const isDeletedRevision = state.detail
+			? state.detail.mode === "delete"
+			: item.deleted;
+		if (state.diffMode && state.diff) {
+			card.append(buildDiffElement(state.diff));
+		} else if (resolvedText === undefined) {
+			card.append(node("div", "note-loading", "Loading note…"));
+		} else if (state.rawMode) {
+			const pre = node("pre", "note-raw", activeText);
+			card.append(pre);
+		} else if (isDeletedRevision && !activeText) {
+			card.append(
+				node("div", "note-deleted-body", "This note was deleted in this revision."),
+			);
+		} else {
+			const bodyWrap = node("div", "note-body-wrap");
+			const proseEl = node("div", "prose note-card-prose");
+			renderMarkdownInto(proseEl, activeText);
+			bodyWrap.append(proseEl);
+
+			if (allowSoftCap) {
+				const fade = node("div", "note-clamp-fade");
+				const toggleBar = node("div", "note-clamp-bar");
+				toggleBar.hidden = true;
+				const expandBtn = node(
+					"button",
+					"tool-btn clamp-toggle-btn",
+					`Show full note (${formatBytes(state.detail?.bytes ?? item.bytes)})`,
+				);
+				expandBtn.type = "button";
+				expandBtn.onclick = () => {
+					state.expandedFull = !state.expandedFull;
+					bodyWrap.classList.toggle("is-clamped", !state.expandedFull);
+					expandBtn.textContent = state.expandedFull
+						? "Collapse tall note"
+						: `Show full note (${formatBytes(state.detail?.bytes ?? item.bytes)})`;
+					if (!state.expandedFull) {
+						card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+					}
+				};
+				toggleBar.append(expandBtn);
+				bodyWrap.append(fade);
+				card.append(bodyWrap, toggleBar);
+
+				// Measure rendered height on next frame so only truly tall notes get clamped.
+				requestAnimationFrame(() => {
+					if (!proseEl.isConnected) return;
+					if (proseEl.scrollHeight > SOFT_CAP_THRESHOLD_PX) {
+						toggleBar.hidden = false;
+						bodyWrap.classList.toggle("is-clamped", !state.expandedFull);
+						expandBtn.textContent = state.expandedFull
+							? "Collapse tall note"
+							: `Show full note (${formatBytes(state.detail?.bytes ?? item.bytes)})`;
+					}
+				});
+			} else {
+				card.append(bodyWrap);
+			}
+		}
+
+		return card;
 	}
 
-	async function loadDiffForCurrent() {
-		if (!ns.detail) return;
-		ns.diff = await api("/api/notes/diff", {
-			sessionId: ns.detail.sessionId,
-			path: ns.detail.path,
-			to: ns.detail.revisionId,
-		});
-		renderedDiffKey = "";
-	}
+	/** Build a compact truncated note row (click to expand inline). */
+	function buildTruncatedNoteRow(item, options = {}) {
+		const { showProjectPill = false, onExpand } = options;
+		const row = node(
+			"div",
+			`note-compact-row focus-target${item.deleted ? " is-deleted" : ""}`,
+		);
+		row.dataset.noteKey = noteKey(item.sessionId, item.path);
 
-	async function openNote(
-		sessionId,
-		path,
-		revisionId = "",
-		fromUserClick = false,
-	) {
-		const prevKey = `${ns.selectedSessionId}\0${ns.selectedPath}\0${ns.selectedRevisionId}`;
-		const detail = await api("/api/notes/read", {
-			sessionId,
-			path,
-			revisionId,
-		});
-		ns.selectedSessionId = detail.sessionId;
-		ns.selectedPath = detail.path;
-		ns.selectedRevisionId = revisionId ? detail.revisionId : "";
-		ns.detail = detail;
-		ns.diff = null;
-		if (ns.diffMode) await loadDiffForCurrent();
+		const head = node("div", "note-compact-head");
+		const toggleBtn = node("button", "note-compact-trigger");
+		toggleBtn.type = "button";
+		toggleBtn.setAttribute("aria-expanded", "false");
+		toggleBtn.append(node("span", "chevron", "▸"));
 
-		// Update active highlight in list without rebuilding DOM.
-		for (const el of $("notes-list").querySelectorAll(".note-item")) {
-			el.setAttribute(
-				"aria-selected",
-				String(
-					el.dataset.sessionId === detail.sessionId &&
-						el.dataset.path === detail.path,
+		if (showProjectPill) {
+			const projLabel = item.folderLabel ?? "Unassigned";
+			const projBtn = node("span", "project-pill-inline", projLabel);
+			toggleBtn.append(projBtn);
+		}
+
+		const pathWrap = node("span", "note-compact-path");
+		const { dir, file } = splitPath(item.path);
+		if (dir) pathWrap.append(node("span", "path-dir", dir));
+		pathWrap.append(node("span", "path-file", file));
+		pathWrap.title = item.path;
+		toggleBtn.append(pathWrap);
+
+		if (item.deleted) {
+			toggleBtn.append(node("span", "deleted-badge", "deleted"));
+		} else if (item.revisionCount > 1) {
+			toggleBtn.append(node("span", "rev-badge", `v${item.revisionCount}`));
+		}
+
+		toggleBtn.onclick = () => onExpand();
+		head.append(toggleBtn);
+
+		const rightMeta = node("div", "note-compact-meta");
+		const sessionBtn = node("button", "meta-link-btn", sessionDisplayChip(item));
+		sessionBtn.type = "button";
+		sessionBtn.title = `Focus session ${item.sessionLabel} in Current`;
+		sessionBtn.onclick = (event) => {
+			event.stopPropagation();
+			void run(() =>
+				focusCurrentSession(
+					item.sessionId,
+					item.sessionLabel,
+					item.folder,
+					item.folderLabel,
+				),
+			);
+		};
+		rightMeta.append(
+			sessionBtn,
+			node("span", "meta-sep", "·"),
+			node("span", "", formatMinuteDate(item.updatedAt)),
+			node("span", "meta-sep", "·"),
+			node("span", "", formatBytes(item.bytes)),
+		);
+		if (item.matchCount) {
+			rightMeta.append(
+				node("span", "meta-sep", "·"),
+				node(
+					"span",
+					"match-pill",
+					`${item.matchCount} ${item.matchCount === 1 ? "hit" : "hits"}`,
 				),
 			);
 		}
-		renderDetail();
-		syncHash();
+		head.append(rightMeta);
+		row.append(head);
 
-		const nextKey = `${ns.selectedSessionId}\0${ns.selectedPath}\0${ns.selectedRevisionId}`;
-		if (prevKey !== nextKey) $("notes-scroll").scrollTop = 0;
-
-		if (fromUserClick && isNarrowViewport()) {
-			document.body.classList.add("notes-detail-open");
-			$("notes-back").focus();
+		// Truncated preview or content search snippets
+		const previewArea = node("div", "note-compact-preview-wrap");
+		previewArea.onclick = () => onExpand();
+		if (item.snippets && item.snippets.length > 0) {
+			for (const snippet of item.snippets) {
+				previewArea.append(node("div", "note-item-snippet", snippet));
+			}
+		} else if (item.preview) {
+			previewArea.append(node("p", "note-compact-preview", item.preview));
 		}
+		row.append(previewArea);
+		return row;
 	}
 
-	async function loadNotesList(options = {}) {
-		const { autoSelect = true, explicitHashTarget = false } = options;
-		const [sessionsRes, listRes] = await Promise.all([
-			api("/api/notes/sessions", { scope: ns.scope }),
-			api("/api/notes/list", {
-				scope: ns.scope,
-				sessionId: ns.sessionId,
-				q: ns.query,
-				includeDeleted: ns.includeDeleted ? "true" : "",
-			}),
-		]);
-		ns.sessions = sessionsRes.sessions;
-		ns.counts = listRes.counts;
-		ns.items = listRes.notes;
-		updateScopeButtons();
-		renderSessionFilter();
-		renderList();
+	/** Group filtered notes by exact Pi session cwd (no git/parent dir climbing). */
+	function buildProjectGroups(items) {
+		const map = new Map();
+		for (const item of items) {
+			const key = item.folder ?? UNASSIGNED_FOLDER;
+			let group = map.get(key);
+			if (!group) {
+				group = {
+					key,
+					folder: item.folder,
+					baseLabel: folderBaseLabel(item.folder),
+					displayLabel: folderBaseLabel(item.folder),
+					items: [],
+					sessionIds: new Set(),
+					latestUpdatedAt: item.updatedAt,
+				};
+				map.set(key, group);
+			}
+			group.items.push(item);
+			group.sessionIds.add(item.sessionId);
+			if (item.updatedAt > group.latestUpdatedAt) {
+				group.latestUpdatedAt = item.updatedAt;
+			}
+		}
 
-		if (!ns.items.length) {
-			ns.detail = null;
-			ns.diff = null;
-			ns.selectedSessionId = "";
-			ns.selectedPath = "";
-			ns.selectedRevisionId = "";
-			renderedDetailKey = "";
-			renderEmptyReader();
+		// Disambiguate projects that share the same basename from different paths.
+		const baseCounts = new Map();
+		for (const group of map.values()) {
+			if (!group.folder) continue;
+			baseCounts.set(group.baseLabel, (baseCounts.get(group.baseLabel) ?? 0) + 1);
+		}
+		const duplicates = new Set(
+			[...baseCounts.entries()]
+				.filter(([, count]) => count > 1)
+				.map(([base]) => base),
+		);
+		for (const group of map.values()) {
+			group.displayLabel = disambiguatedProjectLabel(group.folder, duplicates);
+		}
+
+		const groups = [...map.values()];
+		if (ns.projectsSort === "recent") {
+			groups.sort((a, b) => {
+				if (a.latestUpdatedAt !== b.latestUpdatedAt) {
+					return b.latestUpdatedAt.localeCompare(a.latestUpdatedAt);
+				}
+				return a.displayLabel.localeCompare(b.displayLabel, undefined, {
+					sensitivity: "base",
+				});
+			});
+		} else {
+			// Alphabetical A-Z with Unassigned always placed at the end.
+			groups.sort((a, b) => {
+				const aUn = a.key === UNASSIGNED_FOLDER;
+				const bUn = b.key === UNASSIGNED_FOLDER;
+				if (aUn !== bUn) return aUn ? 1 : -1;
+				const cmp = a.displayLabel.localeCompare(b.displayLabel, undefined, {
+					sensitivity: "base",
+				});
+				if (cmp !== 0) return cmp;
+				return (a.folder ?? "").localeCompare(b.folder ?? "");
+			});
+		}
+		return groups;
+	}
+
+	function renderAllNotesView() {
+		const content = $("notes-content");
+		const loadMoreBtn = $("notes-load-more");
+		$("current-focus-bar").hidden = true;
+		updateToolbarControls();
+
+		const totalLabel = hasActiveFilters()
+			? `${ns.allTotal} matching`
+			: `${ns.allTotal} ${ns.allTotal === 1 ? "note" : "notes"}`;
+		$("notes-total").textContent = totalLabel;
+
+		if (!ns.allItems.length) {
+			loadMoreBtn.hidden = true;
+			content.replaceChildren(buildEmptyState());
 			return;
 		}
 
-		// Preserve currently selected note if it is still visible; otherwise select first on desktop.
-		const stillVisible = ns.items.find(
-			(item) =>
-				item.sessionId === ns.selectedSessionId &&
-				item.path === ns.selectedPath,
-		);
-		if (stillVisible) {
-			await openNote(
-				stillVisible.sessionId,
-				stillVisible.path,
-				ns.selectedRevisionId,
-				explicitHashTarget,
+		const stream = node("div", "notes-stream");
+		for (const item of ns.allItems) {
+			stream.append(
+				buildNoteCard(item, {
+					showProjectPill: true,
+					allowSoftCap: true,
+				}),
 			);
-		} else if (autoSelect) {
-			const first = ns.items[0];
-			// On narrow viewports, load data for desktop readiness without taking over the list!
-			await openNote(first.sessionId, first.path, "", false);
+		}
+		content.replaceChildren(stream);
+
+		loadMoreBtn.hidden = !ns.allHasMore;
+		if (ns.allHasMore) {
+			loadMoreBtn.textContent = `Load more notes (${ns.allItems.length} of ${ns.allTotal})`;
 		}
 	}
 
-	async function setScope(scope) {
-		ns.scope = scope;
-		ns.sessionId = "";
-		document.body.classList.remove("notes-detail-open");
-		syncHash();
-		await loadNotesList({ autoSelect: true });
-	}
+	function renderProjectsView() {
+		const content = $("notes-content");
+		$("notes-load-more").hidden = true;
+		$("current-focus-bar").hidden = true;
 
-	async function refresh(explicit = false) {
-		const [sessionsRes, listRes] = await Promise.all([
-			api("/api/notes/sessions", { scope: ns.scope }),
-			api("/api/notes/list", {
-				scope: ns.scope,
-				sessionId: ns.sessionId,
-				q: ns.query,
-				includeDeleted: ns.includeDeleted ? "true" : "",
-			}),
-		]);
-		const listChanged =
-			explicit ||
-			!same(sessionsRes.sessions, ns.sessions) ||
-			!same(listRes.counts, ns.counts) ||
-			!same(listRes.notes, ns.items);
-		if (listChanged) {
-			ns.sessions = sessionsRes.sessions;
-			ns.counts = listRes.counts;
-			ns.items = listRes.notes;
-			updateScopeButtons();
-			renderSessionFilter();
-			renderList();
+		const groups = buildProjectGroups(ns.projectItems);
+		updateToolbarControls(groups);
+
+		const noteTotal = ns.projectItems.length;
+		$("notes-total").textContent =
+			`${groups.length} ${groups.length === 1 ? "project" : "projects"} · ${noteTotal} ${noteTotal === 1 ? "note" : "notes"}`;
+
+		if (!groups.length) {
+			content.replaceChildren(buildEmptyState());
+			return;
 		}
-		if (ns.selectedSessionId && ns.selectedPath) {
-			const stillListed = ns.items.some(
-				(item) =>
-					item.sessionId === ns.selectedSessionId &&
-					item.path === ns.selectedPath,
+
+		const list = node("div", "projects-list");
+		for (const group of groups) {
+			const expanded = isProjectExpanded(group.key);
+			const card = node(
+				"section",
+				`project-group${expanded ? " is-expanded" : ""}`,
 			);
-			// If the note was deleted on the branch (and Show deleted is off), move off it.
-			if (!stillListed && !ns.includeDeleted && !ns.query) {
-				if (ns.items[0]) {
-					await openNote(ns.items[0].sessionId, ns.items[0].path, "", false);
-				} else {
-					ns.detail = null;
-					ns.selectedSessionId = "";
-					ns.selectedPath = "";
-					ns.selectedRevisionId = "";
-					renderedDetailKey = "";
-					renderedDetailText = "";
-					renderEmptyReader();
-					syncHash();
-				}
-				return;
+			card.dataset.projectKey = group.key;
+
+			// Project accordion header
+			const header = node("div", "project-group-head focus-target");
+			const trigger = node("button", "project-group-trigger");
+			trigger.type = "button";
+			trigger.setAttribute("aria-expanded", String(expanded));
+
+			trigger.append(node("span", "chevron", expanded ? "▾" : "▸"));
+			const titleWrap = node("div", "project-title-wrap");
+			titleWrap.append(node("span", "project-name", group.displayLabel));
+			if (group.folder) {
+				const pathEl = node("span", "project-dir", group.folder);
+				pathEl.title = group.folder;
+				titleWrap.append(pathEl);
+			} else {
+				titleWrap.append(
+					node("span", "project-dir", "Session file unavailable"),
+				);
 			}
-			try {
-				const fresh = await api("/api/notes/read", {
-					sessionId: ns.selectedSessionId,
-					path: ns.selectedPath,
-					revisionId: ns.selectedRevisionId,
-				});
-				if (explicit || !same(fresh, ns.detail)) {
-					ns.detail = fresh;
-					if (ns.diffMode) await loadDiffForCurrent();
-					renderDetail();
+			trigger.append(titleWrap);
+
+			const stats = node("div", "project-stats");
+			const nNotes = group.items.length;
+			const nSess = group.sessionIds.size;
+			stats.append(
+				node("span", "project-stat-count", `${nNotes} ${nNotes === 1 ? "note" : "notes"}`),
+				node("span", "meta-sep", "·"),
+				node("span", "", `${nSess} ${nSess === 1 ? "session" : "sessions"}`),
+				node("span", "meta-sep", "·"),
+				node("span", "", formatMinuteDate(group.latestUpdatedAt)),
+			);
+			trigger.append(stats);
+
+			trigger.onclick = () => {
+				setProjectExpanded(group.key, !isProjectExpanded(group.key));
+				renderProjectsView();
+			};
+			header.append(trigger);
+
+			const focusBtn = node("button", "tool-btn project-focus-btn", "Current →");
+			focusBtn.type = "button";
+			focusBtn.title = `Open ${group.displayLabel} in Current view`;
+			focusBtn.onclick = (event) => {
+				event.stopPropagation();
+				void run(() => focusCurrentProject(group.folder, group.displayLabel));
+			};
+			header.append(focusBtn);
+			card.append(header);
+
+			if (expanded) {
+				const body = node("div", "project-group-body");
+
+				// Per-project note expand/collapse sub-bar when > 1 note, kept synced dynamically.
+				let toggleNotesBtn = null;
+				const areAllProjectNotesExpanded = () =>
+					group.items.every(
+						(item) => getCardState(item.sessionId, item.path).expandedInProjects,
+					);
+				const syncProjectNotesBtn = () => {
+					if (!toggleNotesBtn) return;
+					toggleNotesBtn.textContent = areAllProjectNotesExpanded()
+						? "Collapse project notes"
+						: "Expand project notes";
+				};
+
+				if (group.items.length > 1) {
+					const subBar = node("div", "project-subbar");
+					toggleNotesBtn = node("button", "meta-link-btn", "");
+					toggleNotesBtn.type = "button";
+					syncProjectNotesBtn();
+					toggleNotesBtn.onclick = () => {
+						void run(async () => {
+							const expandNext = !areAllProjectNotesExpanded();
+							if (expandNext) {
+								// Batch-hydrate all note bodies in this project with one request.
+								const missingBody = group.items.some(
+									(item) =>
+										resolvedCardText(
+											item,
+											getCardState(item.sessionId, item.path),
+										) === undefined,
+								);
+								if (missingBody) {
+									const res = await api("/api/notes/list", {
+										scope: "all",
+										folder: group.key,
+										...sharedFilterParams(),
+										includeBody: "true",
+									});
+									for (const hydrated of res.notes) {
+										const st = getCardState(hydrated.sessionId, hydrated.path);
+										st.hydratedText = hydrated.text ?? "";
+										st.hydratedRevisionId = hydrated.revisionId;
+									}
+								}
+							}
+							for (const item of group.items) {
+								getCardState(item.sessionId, item.path).expandedInProjects =
+									expandNext;
+							}
+							renderProjectsView();
+						});
+					};
+					subBar.append(toggleNotesBtn);
+					body.append(subBar);
 				}
-			} catch {
-				// Note may have been deleted on the branch; fall back cleanly.
-				if (ns.items[0]) {
-					await openNote(ns.items[0].sessionId, ns.items[0].path, "", false);
-				} else {
-					ns.detail = null;
-					renderEmptyReader();
+
+				const notesWrap = node("div", "project-notes-list");
+				for (const item of group.items) {
+					const state = getCardState(item.sessionId, item.path);
+					const slot = node("div", "project-note-slot");
+
+					const mountSlot = () => {
+						slot.replaceChildren();
+						if (state.expandedInProjects) {
+							slot.append(
+								buildNoteCard(item, {
+									showProjectPill: false,
+									allowSoftCap: false,
+									collapsibleHeader: true,
+									onCollapse: () => {
+										state.expandedInProjects = false;
+										mountSlot();
+										syncProjectNotesBtn();
+									},
+								}),
+							);
+						} else {
+							slot.append(
+								buildTruncatedNoteRow(item, {
+									showProjectPill: false,
+									onExpand: () => {
+										state.expandedInProjects = true;
+										mountSlot();
+										syncProjectNotesBtn();
+										if (resolvedCardText(item, state) === undefined) {
+											void run(async () => {
+												await ensureNoteDetail(item);
+												if (state.expandedInProjects && slot.isConnected) {
+													mountSlot();
+												}
+											});
+										}
+									},
+								}),
+							);
+						}
+					};
+					mountSlot();
+					notesWrap.append(slot);
 				}
+
+				body.append(notesWrap);
+				card.append(body);
 			}
-		} else if (ns.items[0] && !isNarrowViewport()) {
-			await openNote(ns.items[0].sessionId, ns.items[0].path, "", false);
+
+			list.append(card);
+		}
+		content.replaceChildren(list);
+	}
+
+	function renderCurrentFocusBar() {
+		ensureCurrentTarget();
+		const target = ns.currentTarget;
+		const bar = $("current-focus-bar");
+		bar.hidden = false;
+
+		const left = node("div", "current-focus-info");
+		const kindBadge = node(
+			"span",
+			"focus-kind-badge",
+			target.kind === "project" ? "Project" : "Session",
+		);
+		const title = node("strong", "focus-title", target.label);
+		left.append(kindBadge, title);
+
+		if (target.kind === "project") {
+			const dirText =
+				target.folder === UNASSIGNED_FOLDER
+					? "Session file unavailable"
+					: target.folder;
+			const dirEl = node("span", "focus-sub", dirText);
+			dirEl.title = dirText;
+			left.append(dirEl);
+		} else if (target.folder) {
+			const projBtn = node(
+				"button",
+				"project-pill",
+				target.folderLabel || folderBaseLabel(target.folder),
+			);
+			projBtn.type = "button";
+			projBtn.title = `Switch Current to whole project ${target.folder}`;
+			projBtn.onclick = () => {
+				void run(() =>
+					focusCurrentProject(
+						target.folder,
+						target.folderLabel || folderBaseLabel(target.folder),
+					),
+				);
+			};
+			left.append(projBtn);
+		}
+
+		const actions = node("div", "current-focus-actions");
+		const launching = launchingTarget();
+		const isLaunchingSession =
+			target.kind === "session" && target.sessionId === launching.sessionId;
+		if (!isLaunchingSession && launching.sessionId) {
+			const resetBtn = node(
+				"button",
+				"tool-btn",
+				"Reset to launching session",
+			);
+			resetBtn.type = "button";
+			resetBtn.onclick = () => {
+				void run(() =>
+					focusCurrentSession(
+						launching.sessionId,
+						launching.label,
+						launching.folder,
+						launching.folderLabel,
+					),
+				);
+			};
+			actions.append(resetBtn);
+		}
+
+		bar.replaceChildren(left, actions);
+	}
+
+	function renderCurrentView() {
+		const content = $("notes-content");
+		$("notes-load-more").hidden = true;
+		renderCurrentFocusBar();
+		updateToolbarControls();
+
+		const total = ns.currentTotal;
+		$("notes-total").textContent = hasActiveFilters()
+			? `${total} matching`
+			: `${total} ${total === 1 ? "note" : "notes"}`;
+
+		if (!ns.currentItems.length) {
+			content.replaceChildren(buildEmptyState());
+			return;
+		}
+
+		const stream = node("div", "notes-stream");
+		for (const item of ns.currentItems) {
+			const state = getCardState(item.sessionId, item.path);
+			const slot = node("div", "current-note-slot");
+
+			const mountSlot = () => {
+				slot.replaceChildren();
+				const expanded = isNoteExpandedInCurrent(item);
+				if (expanded) {
+					slot.append(
+						buildNoteCard(item, {
+							showProjectPill: ns.currentTarget?.kind === "session",
+							allowSoftCap: true,
+							collapsibleHeader: ns.currentItems.length > 1,
+							onCollapse: () => {
+								state.expandedInCurrent = false;
+								mountSlot();
+								updateToolbarControls();
+							},
+						}),
+					);
+				} else {
+					slot.append(
+						buildTruncatedNoteRow(item, {
+							showProjectPill: ns.currentTarget?.kind === "session",
+							onExpand: () => {
+								state.expandedInCurrent = true;
+								mountSlot();
+								updateToolbarControls();
+							},
+						}),
+					);
+				}
+			};
+			mountSlot();
+			stream.append(slot);
+		}
+		content.replaceChildren(stream);
+
+		// Scroll deep-linked note into view once if present.
+		if (ns.highlightNoteKey) {
+			const targetEl = content.querySelector(
+				`[data-note-key="${CSS.escape(ns.highlightNoteKey)}"]`,
+			);
+			if (targetEl) {
+				targetEl.scrollIntoView({ block: "start", behavior: "smooth" });
+				ns.highlightNoteKey = "";
+			}
 		}
 	}
 
-	function stepSelection(delta) {
-		if (!ns.items.length) return;
-		const idx = ns.items.findIndex(
-			(item) =>
-				item.sessionId === ns.selectedSessionId &&
-				item.path === ns.selectedPath,
-		);
-		const nextIdx =
-			idx < 0
-				? 0
-				: Math.max(0, Math.min(ns.items.length - 1, idx + delta));
-		const target = ns.items[nextIdx];
-		if (!target) return;
-		void run(() => openNote(target.sessionId, target.path, "", false));
-		const activeEl = [...$("notes-list").querySelectorAll(".note-item")].find(
-			(el) =>
-				el.dataset.sessionId === target.sessionId &&
-				el.dataset.path === target.path,
-		);
-		activeEl?.scrollIntoView({ block: "nearest" });
-	}
+	function buildEmptyState() {
+		const panel = node("div", "empty-panel");
+		if (hasActiveFilters()) {
+			panel.append(
+				node("h3", "", "No notes match the active filters"),
+				node(
+					"p",
+					"",
+					"Every word in Content, Path, and Project must match (AND). Try relaxing one of the filter fields.",
+				),
+			);
+			const actions = node("div", "empty-actions");
+			const clearBtn = node("button", "tool-btn accent-btn", "Clear filters");
+			clearBtn.type = "button";
+			clearBtn.onclick = () => clearAllFilters();
+			actions.append(clearBtn);
+			panel.append(actions);
+			return panel;
+		}
 
-	function toggleRaw() {
-		ns.rawMode = !ns.rawMode;
-		if (ns.rawMode) ns.diffMode = false;
-		renderDetail();
-	}
-
-	function toggleDiff() {
-		void run(async () => {
-			ns.diffMode = !ns.diffMode;
-			if (ns.diffMode) {
-				ns.rawMode = false;
-				await loadDiffForCurrent();
+		if (ns.mode === "current") {
+			const target = ns.currentTarget;
+			const isLaunching =
+				target?.kind === "session" &&
+				target.sessionId === appState.meta?.context?.sessionId;
+			panel.append(
+				node(
+					"h3",
+					"",
+					isLaunching
+						? "No notes in the launching session yet"
+						: `No notes in ${target?.label || "this selection"}`,
+				),
+				node(
+					"p",
+					"",
+					"Click any project or session in All Notes or Projects to focus it here.",
+				),
+			);
+			const actions = node("div", "empty-actions");
+			if (ns.counts.all > 0) {
+				const allBtn = node(
+					"button",
+					"tool-btn accent-btn",
+					`Browse All Notes (${ns.counts.all})`,
+				);
+				allBtn.type = "button";
+				allBtn.onclick = () => void run(() => setMode("all"));
+				actions.append(allBtn);
 			}
-			renderDetail();
+			if (isLaunching && appState.meta?.context?.folder) {
+				const projBtn = node(
+					"button",
+					"tool-btn",
+					`View project ${appState.meta.folderLabel}`,
+				);
+				projBtn.type = "button";
+				projBtn.onclick = () =>
+					void run(() =>
+						focusCurrentProject(
+							appState.meta.context.folder,
+							appState.meta.folderLabel,
+						),
+					);
+				actions.append(projBtn);
+			}
+			panel.append(actions);
+			return panel;
+		}
+
+		panel.append(
+			node("h3", "", "No notes saved yet"),
+			node(
+				"p",
+				"",
+				"Notes saved by Pi sessions will appear here automatically.",
+			),
+		);
+		return panel;
+	}
+
+	function sharedFilterParams() {
+		return {
+			content: ns.filters.content,
+			path: ns.filters.path,
+			project: ns.filters.project,
+			includeDeleted: ns.includeDeleted ? "true" : "",
+		};
+	}
+
+	function currentTargetParams() {
+		ensureCurrentTarget();
+		if (ns.currentTarget.kind === "project") {
+			return { scope: "all", folder: ns.currentTarget.folder };
+		}
+		return { scope: "all", sessionId: ns.currentTarget.sessionId };
+	}
+
+	async function loadMetaCounts() {
+		const sessionsRes = await api("/api/notes/sessions", { scope: "all" });
+		allSessionsCache = sessionsRes.sessions;
+		ensureCurrentTarget();
+
+		if (ns.includeDeleted) {
+			// Include deleted notes consistently across all three tab counts.
+			const allRes = await api("/api/notes/list", {
+				scope: "all",
+				includeDeleted: "true",
+			});
+			const projectKeys = new Set();
+			let currentTargetNotes = 0;
+			for (const item of allRes.notes) {
+				const key = item.folder ?? UNASSIGNED_FOLDER;
+				projectKeys.add(key);
+				if (ns.currentTarget.kind === "project") {
+					if (key === ns.currentTarget.folder) currentTargetNotes++;
+				} else if (item.sessionId === ns.currentTarget.sessionId) {
+					currentTargetNotes++;
+				}
+			}
+			ns.counts.all = allRes.total;
+			ns.counts.projects = projectKeys.size;
+			ns.counts.current = currentTargetNotes;
+			return;
+		}
+
+		const projectKeys = new Set();
+		let currentTargetNotes = 0;
+		for (const sess of sessionsRes.sessions) {
+			if (sess.noteCount > 0) {
+				projectKeys.add(sess.folder ?? UNASSIGNED_FOLDER);
+			}
+			if (ns.currentTarget.kind === "project") {
+				const key = sess.folder ?? UNASSIGNED_FOLDER;
+				if (key === ns.currentTarget.folder) {
+					currentTargetNotes += sess.noteCount;
+				}
+			} else if (sess.id === ns.currentTarget.sessionId) {
+				currentTargetNotes = sess.noteCount;
+			}
+		}
+
+		ns.counts.all = sessionsRes.counts.all;
+		ns.counts.projects = projectKeys.size;
+		ns.counts.current = currentTargetNotes;
+	}
+
+	/** Fetch `count` items for All Notes in safe server-bounded chunks (handles >500 notes). */
+	async function fetchAllNotesRange(filterParams, targetCount) {
+		const collected = [];
+		let offset = 0;
+		let total = 0;
+		let hasMore = false;
+		const chunkMax = 250;
+		while (offset < targetCount) {
+			const limit = Math.min(chunkMax, targetCount - offset);
+			const res = await api("/api/notes/list", {
+				scope: "all",
+				...filterParams,
+				includeBody: "true",
+				limit,
+				offset,
+			});
+			total = res.total;
+			hasMore = Boolean(res.hasMore);
+			collected.push(...res.notes);
+			if (!res.hasMore || res.notes.length === 0) break;
+			offset += res.notes.length;
+		}
+		return { notes: collected, total, hasMore };
+	}
+
+	async function loadMoreAllNotes() {
+		if (!ns.allHasMore) return;
+		const res = await api("/api/notes/list", {
+			scope: "all",
+			...sharedFilterParams(),
+			includeBody: "true",
+			limit: PAGE_SIZE,
+			offset: ns.allItems.length,
 		});
+		const seen = new Set(
+			ns.allItems.map((item) => noteKey(item.sessionId, item.path)),
+		);
+		const fresh = res.notes.filter(
+			(item) => !seen.has(noteKey(item.sessionId, item.path)),
+		);
+		await refreshOpenCards(fresh);
+		ns.allItems = [...ns.allItems, ...fresh];
+		ns.allLimit = Math.max(ns.allLimit, ns.allItems.length);
+		ns.allTotal = res.total;
+		ns.allHasMore = Boolean(res.hasMore);
+		lastFetchSignature = JSON.stringify({
+			mode: "all",
+			counts: ns.counts,
+			total: ns.allTotal,
+			hasMore: ns.allHasMore,
+			notes: ns.allItems,
+		});
+
+		const stream = $("notes-content").querySelector(".notes-stream");
+		if (stream) {
+			for (const item of fresh) {
+				stream.append(
+					buildNoteCard(item, {
+						showProjectPill: true,
+						allowSoftCap: true,
+					}),
+				);
+			}
+			const loadMoreBtn = $("notes-load-more");
+			loadMoreBtn.hidden = !ns.allHasMore;
+			if (ns.allHasMore) {
+				loadMoreBtn.textContent = `Load more notes (${ns.allItems.length} of ${ns.allTotal})`;
+			}
+		} else {
+			renderAllNotesView();
+		}
 	}
 
-	function toggleRevisions() {
-		ns.revisionsOpen = !ns.revisionsOpen;
-		renderDetail();
+	async function loadActiveMode(forceRender = false) {
+		await loadMetaCounts();
+		const filterParams = sharedFilterParams();
+
+		if (ns.mode === "all") {
+			const res = await fetchAllNotesRange(filterParams, ns.allLimit);
+			const sig = JSON.stringify({
+				mode: "all",
+				counts: ns.counts,
+				total: res.total,
+				hasMore: res.hasMore,
+				notes: res.notes,
+			});
+			if (!forceRender && sig === lastFetchSignature) return;
+			lastFetchSignature = sig;
+			ns.allItems = res.notes;
+			ns.allTotal = res.total;
+			ns.allHasMore = res.hasMore;
+			await refreshOpenCards(res.notes);
+			updateModeButtons();
+			renderAllNotesView();
+			return;
+		}
+
+		if (ns.mode === "projects") {
+			const res = await api("/api/notes/list", {
+				scope: "all",
+				...filterParams,
+			});
+			const sig = JSON.stringify({
+				mode: "projects",
+				counts: ns.counts,
+				notes: res.notes,
+			});
+			if (!forceRender && sig === lastFetchSignature) return;
+			lastFetchSignature = sig;
+			ns.projectItems = res.notes;
+			await refreshOpenCards(res.notes);
+			updateModeButtons();
+			renderProjectsView();
+			return;
+		}
+
+		// Current focused view
+		const res = await api("/api/notes/list", {
+			...currentTargetParams(),
+			...filterParams,
+			includeBody: "true",
+		});
+		const sig = JSON.stringify({
+			mode: "current",
+			target: ns.currentTarget,
+			counts: ns.counts,
+			total: res.total,
+			notes: res.notes,
+		});
+		if (!forceRender && sig === lastFetchSignature) return;
+		lastFetchSignature = sig;
+		ns.currentItems = res.notes;
+		ns.currentTotal = res.total;
+		await refreshOpenCards(res.notes);
+		updateModeButtons();
+		renderCurrentView();
+	}
+
+	/**
+	 * Invalidate cached NoteDetail/Diff/hydrated body when a note receives a new
+	 * revision on live refresh, and immediately re-hydrate any card that currently
+	 * displays that state so expanded notes, revisions, and diffs stay intact.
+	 */
+	async function refreshOpenCards(items) {
+		const rehydrate = [];
+		for (const item of items) {
+			const state = cardStates.get(noteKey(item.sessionId, item.path));
+			if (!state) continue;
+			const staleDetail =
+				state.detail && state.detailRevisionId !== item.revisionId;
+			const staleBody =
+				state.hydratedText !== null &&
+				state.hydratedRevisionId !== item.revisionId;
+			if (staleDetail) {
+				state.detail = null;
+				state.diff = null;
+			}
+			if (staleBody) {
+				state.hydratedText = null;
+				state.hydratedRevisionId = "";
+			}
+
+			const needsDetail =
+				state.revisionsOpen ||
+				state.diffMode ||
+				Boolean(state.selectedRevisionId) ||
+				(ns.mode === "projects" &&
+					state.expandedInProjects &&
+					resolvedCardText(item, state) === undefined);
+			if (needsDetail && (!state.detail || (state.diffMode && !state.diff))) {
+				rehydrate.push({ item, state });
+			}
+		}
+
+		if (!rehydrate.length) return;
+		await Promise.allSettled(
+			rehydrate.map(async ({ item, state }) => {
+				try {
+					await ensureNoteDetail(item, state.selectedRevisionId);
+					if (state.diffMode) await ensureNoteDiff(item);
+				} catch {
+					// If a pinned historical revision disappeared, fall back cleanly to latest.
+					state.selectedRevisionId = "";
+					state.revisionsOpen = false;
+					state.diffMode = false;
+					state.detail = null;
+					state.diff = null;
+				}
+			}),
+		);
+	}
+
+	async function setMode(mode) {
+		if (mode === ns.mode) return;
+		ns.mode = mode;
+		kbdFocusIndex = -1;
+		syncHash();
+		$("notes-scroll").scrollTop = 0;
+		await loadActiveMode(true);
+	}
+
+	function scheduleFilterReload() {
+		clearTimeout(filterTimer);
+		filterTimer = setTimeout(() => {
+			ns.allLimit = PAGE_SIZE;
+			collapsedWhileFiltering.clear();
+			syncHash();
+			void run(() => loadActiveMode(true));
+		}, 140);
+	}
+
+	function clearAllFilters() {
+		ns.filters.content = "";
+		ns.filters.path = "";
+		ns.filters.project = "";
+		ns.allLimit = PAGE_SIZE;
+		collapsedWhileFiltering.clear();
+		syncFilterInputsFromState();
+		syncHash();
+		void run(() => loadActiveMode(true));
+	}
+
+	function stepFocus(delta) {
+		const targets = [...$("notes-content").querySelectorAll(".focus-target")];
+		if (!targets.length) return;
+		for (const el of targets) el.classList.remove("is-kbd-focused");
+		kbdFocusIndex =
+			kbdFocusIndex < 0
+				? delta > 0
+					? 0
+					: targets.length - 1
+				: Math.max(0, Math.min(targets.length - 1, kbdFocusIndex + delta));
+		const active = targets[kbdFocusIndex];
+		if (!active) return;
+		active.classList.add("is-kbd-focused");
+		active.scrollIntoView({ block: "nearest", behavior: "smooth" });
 	}
 
 	function wireEvents() {
-		for (const btn of document.querySelectorAll(".scope-btn")) {
+		for (const btn of document.querySelectorAll(".mode-btn")) {
 			btn.onclick = () => {
-				const scope = btn.dataset.scope;
-				if (scope && scope !== ns.scope) void run(() => setScope(scope));
+				const mode = btn.dataset.mode;
+				if (mode) void run(() => setMode(mode));
 			};
 		}
 
-		const searchInput = $("notes-search");
-		const clearBtn = $("notes-search-clear");
-		searchInput.oninput = () => {
-			const val = searchInput.value.trim();
-			clearBtn.hidden = !val;
-			clearTimeout(searchTimer);
-			searchTimer = setTimeout(() => {
-				ns.query = val;
-				void run(() => loadNotesList({ autoSelect: !isNarrowViewport() }));
-			}, 120);
-		};
-		clearBtn.onclick = () => {
-			searchInput.value = "";
-			clearBtn.hidden = true;
-			ns.query = "";
-			searchInput.focus();
-			void run(() => loadNotesList({ autoSelect: !isNarrowViewport() }));
+		for (const btn of $("projects-sort-group").querySelectorAll(".mini-seg-btn")) {
+			btn.onclick = () => {
+				const sort = btn.dataset.sort;
+				if (!sort || sort === ns.projectsSort) return;
+				ns.projectsSort = sort;
+				renderProjectsView();
+			};
+		}
+
+		$("notes-toggle-all").onclick = () => {
+			if (ns.mode === "projects") {
+				const groups = buildProjectGroups(ns.projectItems);
+				const allExpanded = groups.every((g) => isProjectExpanded(g.key));
+				for (const g of groups) setProjectExpanded(g.key, !allExpanded);
+				renderProjectsView();
+			} else if (ns.mode === "current") {
+				const anyExpanded = ns.currentItems.some((item) =>
+					isNoteExpandedInCurrent(item),
+				);
+				ns.currentCompact = anyExpanded;
+				resetCurrentCardOverrides();
+				renderCurrentView();
+			}
 		};
 
-		$("notes-session-filter").onchange = () => {
-			ns.sessionId = $("notes-session-filter").value;
-			void run(() => loadNotesList({ autoSelect: !isNarrowViewport() }));
-		};
 		$("notes-show-deleted").onchange = () => {
 			ns.includeDeleted = $("notes-show-deleted").checked;
-			void run(() => loadNotesList({ autoSelect: !isNarrowViewport() }));
+			ns.allLimit = PAGE_SIZE;
+			void run(() => loadActiveMode(true));
 		};
 
-		$("notes-back").onclick = () => {
-			document.body.classList.remove("notes-detail-open");
+		$("notes-load-more").onclick = () => {
+			void run(() => loadMoreAllNotes());
 		};
-		$("note-copy-md").onclick = () => {
-			if (ns.detail) {
-				void copyWithFeedback(ns.detail.text, $("note-copy-md"), "Copy MD");
-			}
-		};
-		$("note-copy-path").onclick = () => {
-			if (ns.detail) {
-				void copyWithFeedback(
-					ns.detail.canonicalPath,
-					$("note-copy-path"),
-					"Path",
-				);
-			}
-		};
-		$("note-toggle-raw").onclick = toggleRaw;
-		$("note-toggle-diff").onclick = toggleDiff;
-		$("note-toggle-revs").onclick = toggleRevisions;
-		$("note-toggle-outline").onclick = () => {
-			const wide = matchMedia("(min-width: 1360px)").matches;
-			ns.outlineOpen = !isOutlineVisible(wide);
-			renderOutline();
-		};
-		$("note-latest-btn").onclick = () => {
-			if (!ns.detail) return;
-			void run(() => openNote(ns.detail.sessionId, ns.detail.path, "", false));
-		};
+
+		const filterSpecs = [
+			["notes-filter-content", "notes-filter-content-clear", "content"],
+			["notes-filter-path", "notes-filter-path-clear", "path"],
+			["notes-filter-project", "notes-filter-project-clear", "project"],
+		];
+		for (const [inputId, clearId, field] of filterSpecs) {
+			const input = $(inputId);
+			const clearBtn = $(clearId);
+			input.oninput = () => {
+				const val = input.value.trim();
+				ns.filters[field] = val;
+				clearBtn.hidden = !val;
+				$("notes-filters-clear").hidden = !hasActiveFilters();
+				scheduleFilterReload();
+			};
+			clearBtn.onclick = () => {
+				input.value = "";
+				ns.filters[field] = "";
+				clearBtn.hidden = true;
+				$("notes-filters-clear").hidden = !hasActiveFilters();
+				input.focus();
+				scheduleFilterReload();
+			};
+		}
+		$("notes-filters-clear").onclick = () => clearAllFilters();
 	}
 
-	async function init(hasExplicitHashNote) {
+	async function init() {
 		wireEvents();
-		const requestedSessionId = ns.selectedSessionId;
-		const requestedPath = ns.selectedPath;
-		const requestedRevisionId = ns.selectedRevisionId;
-		// If URL deep-links to a note in another session, widen scope so it appears in the list.
-		if (
-			hasExplicitHashNote &&
-			requestedSessionId &&
-			appState.meta &&
-			requestedSessionId !== appState.meta.context.sessionId &&
-			ns.scope === "current"
-		) {
-			ns.scope = "all";
-		}
-		await loadNotesList({
-			autoSelect: !hasExplicitHashNote,
-			explicitHashTarget: hasExplicitHashNote,
-		});
-		// If an explicit deep-link target wasn't in the active list (e.g. a deleted note), open it directly.
-		if (
-			hasExplicitHashNote &&
-			requestedSessionId &&
-			requestedPath &&
-			(ns.selectedSessionId !== requestedSessionId ||
-				ns.selectedPath !== requestedPath)
-		) {
-			await openNote(
-				requestedSessionId,
-				requestedPath,
-				requestedRevisionId,
-				true,
-			);
-		}
+		syncFilterInputsFromState();
+		await loadActiveMode(true);
+	}
+
+	async function refresh(explicit = false) {
+		if (explicit) lastFetchSignature = "";
+		await loadActiveMode(explicit);
 	}
 
 	return {
 		init,
 		refresh,
-		stepSelection,
-		toggleRaw,
-		toggleDiff,
-		toggleRevisions,
-		focusSearch: () => $("notes-search").focus(),
+		stepFocus,
+		focusSearch: () => $("notes-filter-content").focus(),
 	};
 }

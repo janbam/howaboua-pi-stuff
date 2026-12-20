@@ -215,21 +215,17 @@ export async function openBoardSettings(
 					);
 					continue;
 				}
-				const { openBoardViewer } = await import("../viewer/index.js");
-				await openBoardViewer(pi, ctx, (context, sessionName) => {
-					const own = binding(context);
-					if (own.upstream)
-						throw new Error(
-							"Open /board in the owning root session to view this shared board",
-						);
-					return {
-						sessionId: own.sessionId,
-						sessionName: sessionName ?? null,
-						boardId: own.boardId,
-						folder: own.ownerFolder,
-						databasePath: own.databasePath,
-					};
-				});
+				// FORK_MOD: pass unified Board + Notes context when opening the viewer from Board settings.
+				const [{ openCommsViewer }, { buildUnifiedViewerSource }] =
+					await Promise.all([
+						import("../viewer/index.js"),
+						import("../../viewer-source.js"),
+					]);
+				await openCommsViewer(pi, ctx, (context, sessionName) =>
+					buildUnifiedViewerSource(context, sessionName, {
+						initialTab: "board",
+					}),
+				);
 			}
 		} catch (error) {
 			ctx.ui.notify(

@@ -21,6 +21,10 @@ export function createNotesSettings(
 	store: NotesStore,
 	settingsPath: string,
 	boardTab = true,
+	actions?: {
+		openNotesViewer?: (ctx: ExtensionCommandContext) => Promise<void>;
+		openWebViewer?: (ctx: ExtensionCommandContext) => Promise<void>;
+	},
 ) {
 	const open = async (
 		ctx: ExtensionCommandContext,
@@ -60,6 +64,12 @@ export function createNotesSettings(
 					save,
 					settingsPath,
 					prune,
+					...(actions?.openNotesViewer
+						? { openNotesViewer: () => actions.openNotesViewer!(ctx) }
+						: {}),
+					...(actions?.openWebViewer
+						? { openWebViewer: () => actions.openWebViewer!(ctx) }
+						: {}),
 					sessionPruning: {
 						get: () => store.pruningPolicy(ctx.sessionManager.getSessionId()),
 						save: (value) =>

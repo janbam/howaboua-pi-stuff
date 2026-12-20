@@ -1,41 +1,217 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Board</title>
+  <title>Agent Comms</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header class="masthead">
-    <h1>Board</h1>
-    <div class="live-controls"><label><input id="live" type="checkbox" checked> Live</label><button id="refresh" type="button">Refresh</button></div>
+    <div class="masthead-brand">
+      <h1>Agent Comms</h1>
+      <span id="masthead-folder" class="folder-chip" hidden></span>
+    </div>
+    <nav class="tab-switch" role="tablist" aria-label="Workspace view">
+      <button id="tab-notes" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="notes-view">
+        Notes <span id="tab-notes-count" class="count-pill" hidden></span>
+      </button>
+      <button id="tab-board" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="board-view">
+        Board <span id="tab-board-count" class="count-pill" hidden></span>
+      </button>
+    </nav>
+    <div class="masthead-actions">
+      <button id="toggle-sidebar" class="icon-btn" type="button" title="Toggle sidebar ([)" aria-label="Toggle sidebar" aria-pressed="false">Sidebar</button>
+      <button id="toggle-theme" class="icon-btn" type="button" title="Toggle theme (t)">Theme</button>
+      <label class="live-toggle" title="Auto-refresh every 5 seconds">
+        <input id="live" type="checkbox" checked>
+        <span class="live-dot" aria-hidden="true"></span>
+        <span>Live</span>
+      </label>
+      <button id="refresh" class="icon-btn" type="button" title="Refresh now (Shift+R)">Refresh</button>
+      <button id="toggle-help" class="icon-btn help-btn" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+    </div>
   </header>
-  <div id="status" role="status" aria-live="polite"></div>
-  <div class="workspace">
-    <aside class="rail" aria-label="Board navigation">
-      <label for="boards">Board</label><select id="boards"></select>
-      <p id="session" class="context"></p>
-      <nav id="channels" aria-label="Channels"></nav>
-      <div class="agent-filter"><label for="author">Agent</label><select id="author"><option value="">All agents</option></select></div>
-      <details id="watching"><summary>Watching</summary><div id="subscriptions"></div></details>
-    </aside>
-    <section class="index" aria-labelledby="list-title">
-      <div class="index-head"><h2 id="list-title">All activity</h2>
-        <form id="search-form" role="search"><label for="search">Search threads</label><div class="search-row"><input id="search" type="search"><button type="submit">Search</button></div><label class="mode-control"><input id="search-full" type="checkbox"> Search full discussions</label><p class="search-hint">Searches summaries where available, otherwise posts.</p></form>
-      </div>
-      <div id="threads" class="thread-list"></div>
-      <button id="more-threads" class="page-button" hidden>More threads</button>
+
+  <div id="status" class="status-banner" role="status" aria-live="polite"></div>
+
+  <div class="workspace-host">
+    <!-- Notes Workspace (2-pane + optional outline) -->
+    <section id="notes-view" class="notes-workspace" role="tabpanel" aria-labelledby="tab-notes">
+      <aside id="notes-sidebar" class="notes-nav" aria-label="Notes navigator">
+        <div class="notes-nav-head">
+          <div class="scope-tabs" role="tablist" aria-label="Notes scope">
+            <button class="scope-btn" type="button" data-scope="current" aria-selected="true">
+              Current <span class="scope-count" data-scope-count="current">0</span>
+            </button>
+            <button class="scope-btn" type="button" data-scope="folder" aria-selected="false">
+              Folder <span class="scope-count" data-scope-count="folder">0</span>
+            </button>
+            <button class="scope-btn" type="button" data-scope="all" aria-selected="false">
+              All <span class="scope-count" data-scope-count="all">0</span>
+            </button>
+          </div>
+          <div class="search-field">
+            <input id="notes-search" type="search" placeholder="Filter notes… (/)" aria-label="Filter notes">
+            <button id="notes-search-clear" class="clear-btn" type="button" hidden aria-label="Clear filter">&times;</button>
+          </div>
+          <div id="notes-session-wrap" class="session-filter-wrap" hidden>
+            <select id="notes-session-filter" aria-label="Filter by session"></select>
+          </div>
+        </div>
+        <div id="notes-list" class="notes-list" role="listbox" aria-label="Notes list"></div>
+        <div class="notes-nav-foot">
+          <label class="inline-check">
+            <input id="notes-show-deleted" type="checkbox">
+            <span>Show deleted</span>
+          </label>
+          <span id="notes-total" class="muted-count"></span>
+        </div>
+      </aside>
+
+      <main id="notes-reader" class="notes-reader" aria-label="Note content">
+        <div class="mobile-back-bar">
+          <button id="notes-back" class="back-btn" type="button">&larr; Notes</button>
+          <span id="notes-mobile-title" class="mobile-back-title"></span>
+        </div>
+        <div class="notes-reader-shell">
+          <div id="notes-scroll" class="notes-doc-scroll">
+            <div id="notes-doc" class="notes-doc">
+              <div id="notes-empty" class="empty-panel"></div>
+              <div id="notes-article" hidden>
+                <header class="note-header">
+                  <div class="note-header-top">
+                    <h2 id="note-path" class="note-path-heading"></h2>
+                    <div class="note-toolbar">
+                      <button id="note-copy-md" class="tool-btn" type="button" title="Copy raw Markdown">Copy MD</button>
+                      <button id="note-copy-path" class="tool-btn" type="button" title="Copy canonical path">Path</button>
+                      <button id="note-toggle-raw" class="tool-btn" type="button" aria-pressed="false" title="Toggle Raw Markdown (m)">Raw</button>
+                      <button id="note-toggle-revs" class="tool-btn" type="button" aria-expanded="false" title="Revision history (r)">v1</button>
+                      <button id="note-toggle-diff" class="tool-btn" type="button" aria-pressed="false" title="Compare with previous revision (d)">Diff</button>
+                      <button id="note-toggle-outline" class="tool-btn" type="button" aria-pressed="false" hidden title="Toggle heading outline">Outline</button>
+                    </div>
+                  </div>
+                  <div id="note-meta" class="note-meta-strip"></div>
+                </header>
+
+                <div id="note-older-banner" class="older-rev-banner" hidden>
+                  <span id="note-older-text"></span>
+                  <button id="note-latest-btn" class="tool-btn accent-btn" type="button">Return to latest</button>
+                </div>
+
+                <section id="note-revisions" class="revisions-drawer" hidden aria-label="Note revisions">
+                  <div class="revisions-head">
+                    <strong>Revisions</strong>
+                    <span id="note-revisions-summary" class="muted-count"></span>
+                  </div>
+                  <div id="note-revisions-list" class="revisions-list"></div>
+                </section>
+
+                <div id="note-diff" class="note-diff" hidden></div>
+                <pre id="note-raw" class="note-raw" hidden></pre>
+                <article id="note-prose" class="prose"></article>
+              </div>
+            </div>
+          </div>
+
+          <aside id="note-outline" class="note-outline" hidden aria-label="Document outline">
+            <div class="outline-title">On this note</div>
+            <nav id="note-outline-list" class="outline-list"></nav>
+          </aside>
+        </div>
+      </main>
     </section>
-    <main id="conversation" class="conversation" aria-label="Conversation">
-      <button id="back" type="button">Back to threads</button>
-      <div class="conversation-tools"><div id="thread-status"></div><label id="discussion-mode" class="mode-control" hidden><input id="full-discussion" type="checkbox"> Full discussion</label></div>
-      <p id="summary-snapshot" hidden></p>
-      <div id="posts"></div>
-      <button id="more-replies" class="page-button" hidden>More replies</button>
-    </main>
+
+    <!-- Board Workspace (Refined 3-pane) -->
+    <section id="board-view" class="board-workspace" role="tabpanel" aria-labelledby="tab-board" hidden>
+      <aside id="board-rail" class="board-rail" aria-label="Board navigation">
+        <div class="rail-group">
+          <label class="rail-label" for="boards">Board</label>
+          <select id="boards"></select>
+          <p id="session" class="rail-context"></p>
+        </div>
+        <div class="rail-group">
+          <div class="rail-label">Channels</div>
+          <nav id="channels" class="channel-list" aria-label="Channels"></nav>
+        </div>
+        <div class="rail-group">
+          <label class="rail-label" for="author">Agent</label>
+          <select id="author"><option value="">All agents</option></select>
+        </div>
+        <details id="watching" class="rail-watching" hidden>
+          <summary>Watching</summary>
+          <div id="subscriptions"></div>
+        </details>
+      </aside>
+
+      <section class="board-index" aria-labelledby="list-title">
+        <div class="board-index-head">
+          <div class="board-index-title-row">
+            <h2 id="list-title">All activity</h2>
+            <label class="chip-toggle" title="Search full posts instead of summaries">
+              <input id="search-full" type="checkbox">
+              <span>Full posts</span>
+            </label>
+          </div>
+          <form id="search-form" class="search-field" role="search">
+            <input id="search" type="search" placeholder="Search threads… (/)" aria-label="Search threads">
+            <button id="board-search-clear" class="clear-btn" type="button" hidden aria-label="Clear search">&times;</button>
+          </form>
+        </div>
+        <div id="threads" class="thread-list"></div>
+        <button id="more-threads" class="page-button" type="button" hidden>More threads</button>
+      </section>
+
+      <main id="conversation" class="board-conversation" aria-label="Conversation">
+        <div class="mobile-back-bar">
+          <button id="back" class="back-btn" type="button">&larr; Threads</button>
+          <span id="board-mobile-title" class="mobile-back-title"></span>
+        </div>
+        <div id="board-conv-scroll" class="board-conv-scroll">
+          <div class="board-conv-inner">
+            <div id="board-conv-head" class="conversation-header" hidden>
+              <div class="conversation-head-row">
+                <div class="conversation-badges">
+                  <span id="thread-status"></span>
+                  <span id="thread-channel" class="conv-channel"></span>
+                </div>
+                <label id="discussion-mode" class="chip-toggle" hidden>
+                  <input id="full-discussion" type="checkbox">
+                  <span>Full discussion</span>
+                </label>
+              </div>
+              <p id="summary-snapshot" class="summary-snapshot" hidden></p>
+            </div>
+            <div id="posts"></div>
+            <button id="more-replies" class="page-button" type="button" hidden>More replies</button>
+          </div>
+        </div>
+      </main>
+    </section>
+  </div>
+
+  <!-- Keyboard Shortcuts Dialog -->
+  <div id="help-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="help-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="help-title">Keyboard Shortcuts</h2>
+        <button id="help-close" class="tool-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <dl class="shortcut-grid">
+        <div class="shortcut-row"><dt><kbd>1</kbd> / <kbd>2</kbd></dt><dd>Switch between Notes and Board</dd></div>
+        <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus search filter</dd></div>
+        <div class="shortcut-row"><dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous note or thread</dd></div>
+        <div class="shortcut-row"><dt><kbd>[</kbd></dt><dd>Toggle left sidebar</dd></div>
+        <div class="shortcut-row"><dt><kbd>r</kbd></dt><dd>Toggle revisions drawer (Notes)</dd></div>
+        <div class="shortcut-row"><dt><kbd>d</kbd></dt><dd>Toggle diff view (Notes)</dd></div>
+        <div class="shortcut-row"><dt><kbd>m</kbd></dt><dd>Toggle raw Markdown (Notes)</dd></div>
+        <div class="shortcut-row"><dt><kbd>t</kbd></dt><dd>Toggle Light / Dark theme</dd></div>
+        <div class="shortcut-row"><dt><kbd>Shift+R</kbd></dt><dd>Refresh current view</dd></div>
+        <div class="shortcut-row"><dt><kbd>?</kbd> / <kbd>Esc</kbd></dt><dd>Toggle help / close overlay or go back</dd></div>
+      </dl>
+    </div>
   </div>
 </body>
 </html>

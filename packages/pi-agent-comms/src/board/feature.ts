@@ -5,7 +5,6 @@ import type {
 import type { CommsFeature } from "../guidance.js";
 import type { OpenSettings } from "../settings-navigation.js";
 import { resolvePiBoardServer } from "./config.js";
-import { binding } from "./identity.js";
 import { acquireBoard } from "./runtime/index.js";
 
 export async function createBoardFeature(
@@ -88,21 +87,17 @@ export async function createBoardFeature(
 				await openBoardUrl(pi, ctx, `${server.url}/${hash ? `#${hash}` : ""}`);
 				return;
 			}
-			const { openBoardViewer } = await import("./viewer/index.js");
-			await openBoardViewer(pi, ctx, (context, sessionName) => {
-				const own = binding(context);
-				if (own.upstream)
-					throw new Error(
-						"Open /board in the owning root session to view this shared board",
-					);
-				return {
-					sessionId: own.sessionId,
-					sessionName: sessionName ?? null,
-					boardId: own.boardId,
-					folder: own.ownerFolder,
-					databasePath: own.databasePath,
-				};
-			});
+			// FORK_MOD: pass unified Board + Notes context so the Notes tab works from /board viewer too.
+			const [{ openCommsViewer }, { buildUnifiedViewerSource }] =
+				await Promise.all([
+					import("./viewer/index.js"),
+					import("../viewer-source.js"),
+				]);
+			await openCommsViewer(pi, ctx, (context, sessionName) =>
+				buildUnifiedViewerSource(context, sessionName, {
+					initialTab: "board",
+				}),
+			);
 		},
 	});
 	return {

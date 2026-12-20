@@ -20,7 +20,9 @@ export type ViewerSource = (
 	sessionName: string | undefined,
 ) => ViewSource | Promise<ViewSource>;
 
-const PROTOCOL = "pi-board-viewer/1";
+// FORK_MOD: unified Notes + Board viewer protocol v2 with actionable upgrade message for v1 servers.
+const PROTOCOL = "pi-comms-viewer/2";
+
 async function available(
 	origin: string,
 	config: ViewerConfig,
@@ -47,22 +49,42 @@ async function available(
 		typeof value !== "object" ||
 		!("protocol" in value) ||
 		value.protocol !== PROTOCOL
-	)
+	) {
+		const pid =
+			value &&
+			typeof value === "object" &&
+			"pid" in value &&
+			typeof value.pid === "number"
+				? value.pid
+				: null;
+		const proto =
+			value &&
+			typeof value === "object" &&
+			"protocol" in value &&
+			typeof value.protocol === "string"
+				? value.protocol
+				: null;
+		if (pid !== null && proto?.startsWith("pi-")) {
+			throw new Error(
+				`An older viewer server (${proto}, PID ${pid}) is running on port ${config.port}. Stop it (\`kill ${pid}\`) and retry.`,
+			);
+		}
 		throw new Error(
 			"The viewer port is occupied by another application or viewer version",
 		);
+	}
 	if (
 		!("host" in value) ||
 		value.host !== config.host ||
 		!("publicUrl" in value) ||
 		value.publicUrl !== config.publicUrl
 	) {
-		const process =
+		const proc =
 			"pid" in value && typeof value.pid === "number"
 				? ` process ${value.pid}`
 				: " server";
 		throw new Error(
-			`Viewer configuration changed. Restart the viewer${process}, then run /board again`,
+			`Viewer configuration changed. Restart the viewer${proc}, then retry`,
 		);
 	}
 	return true;
@@ -96,10 +118,11 @@ async function ensureServer(config: ViewerConfig): Promise<string> {
 		await new Promise((resolve) => setTimeout(resolve, 100));
 	}
 	throw new Error(
-		`Board viewer did not start. Check ${join(stateDirectory(), "server.log")}`,
+		`Comms viewer did not start. Check ${join(stateDirectory(), "server.log")}`,
 	);
 }
 
+/** Notify the viewer URL and launch the configured browser opener when available. */
 export async function openBoardUrl(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
@@ -124,7 +147,8 @@ export async function openBoardUrl(
 	}
 }
 
-export async function openBoardViewer(
+/** Start (or reuse) the unified Notes + Board viewer server and open a view link. */
+export async function openCommsViewer(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	source: ViewerSource,
@@ -157,13 +181,13 @@ export async function openBoardViewer(
 					"error" in value &&
 					typeof value.error === "string"
 					? value.error
-					: "Could not open the board viewer",
+					: "Could not open the viewer",
 			);
 		}
 		await openBoardUrl(pi, ctx, value.url);
 	} catch (error) {
 		ctx.ui.notify(
-			`Board viewer: ${error instanceof Error ? error.message : String(error)}`,
+			`Comms viewer: ${error instanceof Error ? error.message : String(error)}`,
 			"error",
 		);
 	}

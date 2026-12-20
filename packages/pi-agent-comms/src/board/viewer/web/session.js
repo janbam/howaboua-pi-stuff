@@ -1,25 +1,61 @@
 export const $ = (id) => document.getElementById(id);
-export const fragment = new URLSearchParams(location.hash.slice(1));
-export const token = fragment.get("view");
-export const state = {
-	board: "",
-	channel: "",
-	author: "",
-	query: "",
-	searchFull: false,
-	full: false,
-	thread: "",
-	detail: null,
-	page: null,
-	conversation: null,
-	firstPage: null,
-	firstConversation: null,
-	threadPages: 1,
-	replyPages: 1,
+export const initialHash = new URLSearchParams(location.hash.slice(1));
+export const token = initialHash.get("view") ?? "";
+
+const THEME_KEY = "pi-comms-viewer-theme";
+const UUID_PATTERN =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const appState = {
+	tab: initialHash.get("tab") === "board" ? "board" : "notes",
+	meta: null,
+	sessionLabels: {},
+	notes: {
+		scope: parseScope(initialHash.get("scope")),
+		sessionId: "",
+		query: "",
+		includeDeleted: false,
+		sessions: [],
+		counts: { current: 0, folder: 0, all: 0 },
+		items: [],
+		selectedSessionId: initialHash.get("ns") ?? "",
+		selectedPath: initialHash.get("np") ?? "",
+		selectedRevisionId: initialHash.get("rev") ?? "",
+		detail: null,
+		diff: null,
+		rawMode: false,
+		diffMode: false,
+		revisionsOpen: false,
+		outlineOpen: null,
+	},
+	board: {
+		initialized: false,
+		changed: false,
+		index: null,
+		board: "",
+		channel: "",
+		author: "",
+		query: "",
+		searchFull: false,
+		full: false,
+		thread: "",
+		detail: null,
+		page: null,
+		conversation: null,
+		firstPage: null,
+		firstConversation: null,
+		threadPages: 1,
+		replyPages: 1,
+	},
 };
+
+function parseScope(value) {
+	if (value === "folder" || value === "all") return value;
+	return "current";
+}
+
 let queue = Promise.resolve();
 export let busy = 0;
-export let changed = false;
 
 export function run(action) {
 	busy++;
@@ -28,7 +64,8 @@ export function run(action) {
 			await action();
 			$("status").textContent = "";
 		} catch (error) {
-			$("status").textContent = error.message;
+			$("status").textContent =
+				error instanceof Error ? error.message : String(error);
 		} finally {
 			busy--;
 		}
@@ -37,7 +74,7 @@ export function run(action) {
 }
 
 const etagCache = new Map();
-const MAX_ETAG_ENTRIES = 64;
+const MAX_ETAG_ENTRIES = 96;
 
 function rememberEtag(key, etag, data) {
 	if (etagCache.has(key)) etagCache.delete(key);
@@ -48,10 +85,14 @@ function rememberEtag(key, etag, data) {
 	etagCache.set(key, { etag, data });
 }
 
+/** Authenticated JSON fetch with per-URL weak ETag caching. */
 export async function api(path, params = {}) {
 	const url = new URL(path, location.origin);
-	for (const [key, value] of Object.entries(params))
-		if (value) url.searchParams.set(key, value);
+	for (const [key, value] of Object.entries(params)) {
+		if (value !== undefined && value !== null && value !== "") {
+			url.searchParams.set(key, String(value));
+		}
+	}
 	const cacheKey = url.href;
 	const cached = etagCache.get(cacheKey);
 	const headers = { Authorization: `Bearer ${token}` };
@@ -76,30 +117,103 @@ export async function api(path, params = {}) {
 	return data;
 }
 
-export function selectionURL(thread = state.thread) {
+export function isNarrowViewport() {
+	return matchMedia("(max-width: 860px)").matches;
+}
+
+/** Build a deep-link hash preserving the capability token and both tab states. */
+export function buildHashUrl(overrides = {}) {
 	const params = new URLSearchParams();
-	params.set("view", token);
-	if (state.board) params.set("board", state.board);
+	if (token) params.set("view", token);
+	const tab = overrides.tab ?? appState.tab;
+	params.set("tab", tab);
+
+	const scope = overrides.scope ?? appState.notes.scope;
+	if (scope && scope !== "current") params.set("scope", scope);
+	const ns = overrides.ns ?? appState.notes.selectedSessionId;
+	const np = overrides.np ?? appState.notes.selectedPath;
+	const rev = overrides.rev ?? appState.notes.selectedRevisionId;
+	if (ns && np) {
+		params.set("ns", ns);
+		params.set("np", np);
+		if (rev) params.set("rev", rev);
+	}
+
+	const board = overrides.board ?? appState.board.board;
+	const thread = overrides.thread ?? appState.board.thread;
+	if (board) params.set("board", board);
 	if (thread) params.set("thread", thread);
-	return `#${params}`;
+	return `#${params.toString()}`;
 }
-export function saveSelection() {
-	history.replaceState(null, "", selectionURL());
+
+export function syncHash(overrides = {}) {
+	history.replaceState(null, "", buildHashUrl(overrides));
 }
-export function threadParams() {
-	return {
-		boardId: state.board,
-		channel: state.channel,
-		author: state.author,
-		q: state.query,
-		full: state.searchFull ? "true" : "",
-	};
-}
+
 export function same(a, b) {
 	return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
-export function setChanged(value) {
-	changed = value;
-	$("refresh").textContent = value ? "New activity · Refresh" : "Refresh";
+export function syncRefreshButton() {
+	const btn = $("refresh");
+	const showPending = appState.tab === "board" && appState.board.changed;
+	btn.textContent = showPending ? "New activity · Refresh" : "Refresh";
+	btn.classList.toggle("has-updates", showPending);
+}
+
+export function setBoardChanged(value) {
+	appState.board.changed = value;
+	syncRefreshButton();
+}
+
+/** Resolve any raw session ID or `/<sessionId>` Board agent to a human label. */
+export function displayLabel(raw) {
+	if (!raw) return "";
+	const known = appState.sessionLabels[raw];
+	if (known) return known;
+	const bare = raw.startsWith("/") ? raw.slice(1) : raw;
+	if (appState.sessionLabels[bare]) return appState.sessionLabels[bare];
+	const tail = raw.split("/").filter(Boolean).at(-1) || raw;
+	if (appState.sessionLabels[tail]) return appState.sessionLabels[tail];
+	const stripped = tail.replace(
+		/-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,
+		"",
+	);
+	if (UUID_PATTERN.test(stripped)) return `Session ${stripped.slice(0, 8)}`;
+	return stripped;
+}
+
+/** Initialize and toggle Light / Dark / System theme with localStorage persistence. */
+export function initTheme() {
+	const saved = localStorage.getItem(THEME_KEY);
+	const theme = saved === "light" || saved === "dark" ? saved : "system";
+	applyTheme(theme, false);
+	matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+		if ((document.documentElement.dataset.theme || "system") === "system") {
+			applyTheme("system", false);
+		}
+	});
+}
+
+function resolvedTheme(theme) {
+	if (theme === "light" || theme === "dark") return theme;
+	return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function applyTheme(theme, persist = true) {
+	const effective = resolvedTheme(theme);
+	document.documentElement.dataset.theme = theme;
+	document.documentElement.dataset.resolvedTheme = effective;
+	if (persist) localStorage.setItem(THEME_KEY, theme);
+	const btn = $("toggle-theme");
+	if (btn) {
+		btn.textContent = effective === "dark" ? "Light" : "Dark";
+		btn.title = `Switch to ${effective === "dark" ? "Light" : "Dark"} theme (t)`;
+	}
+}
+
+export function toggleTheme() {
+	const current = document.documentElement.dataset.theme || "system";
+	const next = resolvedTheme(current) === "dark" ? "light" : "dark";
+	applyTheme(next, true);
 }

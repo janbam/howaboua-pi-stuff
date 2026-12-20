@@ -27,6 +27,8 @@ export async function openNotesSettings(
 		status: () => string[];
 		prune: () => Promise<void>;
 		sessionPruning: SessionPruningSettings;
+		openNotesViewer?: () => Promise<void>;
+		openWebViewer?: () => Promise<void>;
 	},
 ): Promise<"roles" | "board" | undefined> {
 	let selected = "active";
@@ -94,6 +96,14 @@ export async function openNotesSettings(
 		}
 		if (action === "close") return;
 		if (action === "roles" || action === "board") return action;
+		if (action === "notesViewer") {
+			await options.openNotesViewer?.();
+			return;
+		}
+		if (action === "webViewer") {
+			await options.openWebViewer?.();
+			return;
+		}
 		if (action === "sessionPruning") {
 			await openSessionPruningSettings(ctx, options.sessionPruning);
 			continue;

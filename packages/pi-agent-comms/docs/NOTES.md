@@ -94,9 +94,14 @@ unsupported reasoning levels. Provider capabilities and context limits still
 apply, and switching does not guarantee cache reuse. Context retirement and
 recovery keep their existing Notes settings.
 
+### Notes viewer
+
+- `/notes` opens the interactive TUI Markdown viewer directly in Pi. Switch between **Current** (`1`), **This folder** (`2`), and **All sessions** (`3`), filter live with `/`, inspect revision history with `r`, toggle unified diffs with `d`, toggle raw Markdown with `m`, open the active note in the browser with `w`, or jump to Notes (`s`) and Board (`b`) settings.
+- `/notes web` (or `/notes viewer`) opens the unified read-only **Notes + Board** web viewer on the Notes tab (or the configured `@howaboua/agent-comms` server URL when **Notes storage** is set to `server`).
+
 ### Notes settings
 
-`/notes` opens the settings panel in interactive Pi. It shows continuity status, storage counts and remote capabilities. Changes save immediately.
+`/notes settings` opens the settings panel in interactive Pi (also reachable with `s` from `/notes`, or Tab from `/board`). It shows continuity status, storage counts, quick launchers (**Open notes viewer** and **Open web viewer**), and rollover options. Changes save immediately.
 
 - **Enabled** selects **Off**, **On** for all models, or **Whitelist**. Whitelist enables Notes only for exact model IDs in the global settings file, regardless of provider. Off disables Notes independently of Board. Switching models applies the choice immediately. Inactive Notes defers initialisation, but can still load saved continuity to preserve an earlier history cut.
 - **Normal compaction** uses the installed Pi or PCC compaction flow for `/compact` and `new_context`. Off keeps notes-only rollover, the default.

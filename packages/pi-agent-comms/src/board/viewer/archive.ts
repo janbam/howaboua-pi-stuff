@@ -53,12 +53,13 @@ function post(row: Row): Post {
 /** The archive is opened read-only; no migrations, board creation or subscriptions. */
 export class Archive {
 	private db: DatabaseSync | undefined;
-	private readonly source: ViewSource;
+	private source: ViewSource;
 	private readonly instanceId: string;
 	private readonly stmtCache = new Map<string, StatementSync>();
 	private hasThreadStatuses = false;
 	private hasThreadSummaries = false;
 	private schemaVersion = 0;
+	private sourceEpoch = 0;
 
 	constructor(source: ViewSource) {
 		this.source = source;
@@ -133,16 +134,27 @@ export class Archive {
 		}
 	}
 
+	// FORK_MOD: refresh live sessionName on repeated /api/open without restarting daemon.
+	updateSource(patch: { sessionName?: string | null }): void {
+		if (
+			patch.sessionName !== undefined &&
+			patch.sessionName !== this.source.sessionName
+		) {
+			this.source = { ...this.source, sessionName: patch.sessionName };
+			this.sourceEpoch++;
+		}
+	}
+
 	versionToken(): string {
 		if (!this.db && existsSync(this.source.databasePath)) this.tryOpen();
-		if (!this.db) return `${this.instanceId}-empty`;
+		if (!this.db) return `${this.instanceId}-empty-${this.sourceEpoch}`;
 		const dataVersion = Number(
 			this.prepare("PRAGMA data_version")?.get()?.["data_version"] ?? 0,
 		);
 		const schemaVersion = Number(
 			this.prepare("PRAGMA schema_version")?.get()?.["schema_version"] ?? 0,
 		);
-		return `${this.instanceId}-${dataVersion}-${schemaVersion}`;
+		return `${this.instanceId}-${dataVersion}-${schemaVersion}-${this.sourceEpoch}`;
 	}
 
 	close(): void {
@@ -222,9 +234,15 @@ export class Archive {
 		};
 	}
 
+	// FORK_MOD: expose explicit ViewContext fields and board/author IDs for unified session-label resolution.
 	index(): BoardIndex {
 		return this.readTx(() => {
-			const { databasePath: _path, ...context } = this.source;
+			const context = {
+				sessionId: this.source.sessionId,
+				sessionName: this.source.sessionName,
+				boardId: this.source.boardId,
+				folder: this.source.folder,
+			};
 			const boards: BoardSummary[] = this.all(
 				`SELECT b.board_id,b.root_session_id,b.created_at,
 				(SELECT created_at FROM posts WHERE board_id=b.board_id ORDER BY seq DESC LIMIT 1) AS last_activity,
@@ -237,6 +255,41 @@ export class Archive {
 			if (!boards.some((board) => board.id === context.boardId))
 				boards.unshift(this.syntheticCurrentBoard());
 			return { context, boards };
+		});
+	}
+
+	/** Whether this folder has any persisted Board archive data. */
+	hasData(): boolean {
+		return this.readTx(() => {
+			if (!this.db) return false;
+			const row = this.all(
+				"SELECT 1 AS ok FROM boards WHERE owner_folder=? LIMIT 1",
+				this.source.folder,
+			)[0];
+			return Boolean(row);
+		});
+	}
+
+	/** Collect distinct session and agent IDs referenced by boards in this folder. */
+	knownIdentityIds(): string[] {
+		return this.readTx(() => {
+			if (!this.db) return [];
+			const ids = new Set<string>();
+			for (const row of this.all(
+				"SELECT root_session_id FROM boards WHERE owner_folder=?",
+				this.source.folder,
+			)) {
+				ids.add(text(row, "root_session_id"));
+			}
+			for (const row of this.all(
+				`SELECT DISTINCT p.author FROM posts p
+				JOIN boards b ON b.board_id = p.board_id
+				WHERE b.owner_folder=?`,
+				this.source.folder,
+			)) {
+				ids.add(text(row, "author"));
+			}
+			return [...ids];
 		});
 	}
 

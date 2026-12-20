@@ -77,7 +77,10 @@ async function available(
 		!("host" in value) ||
 		value.host !== config.host ||
 		!("publicUrl" in value) ||
-		value.publicUrl !== config.publicUrl
+		value.publicUrl !== config.publicUrl ||
+		// FORK_MOD: older daemons cannot honor the configured viewer key policy.
+		!("requireKey" in value) ||
+		value.requireKey !== config.requireKey
 	) {
 		const proc =
 			"pid" in value && typeof value.pid === "number"

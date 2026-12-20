@@ -94,12 +94,12 @@ function buildViewUrl(
 	source: ViewSource,
 ): string {
 	const params = new URLSearchParams();
-	params.set("view", token);
+	if (token) params.set("view", token);
 	if (source.initialTab) params.set("tab", source.initialTab);
 	if (source.initialNoteSessionId)
 		params.set("ns", source.initialNoteSessionId);
 	if (source.initialNotePath) params.set("np", source.initialNotePath);
-	return `${publicUrl}/#${params.toString()}`;
+	return params.size ? `${publicUrl}/#${params.toString()}` : `${publicUrl}/`;
 }
 
 /** Start the unified read-only Notes + Board local HTTP viewer server. */
@@ -177,6 +177,7 @@ export async function startServer(config: ViewerConfig, key: string) {
 				protocol: PROTOCOL,
 				host: config.host,
 				publicUrl: config.publicUrl,
+				requireKey: config.requireKey,
 				pid: process.pid,
 			});
 			return;
@@ -220,8 +221,12 @@ export async function startServer(config: ViewerConfig, key: string) {
 				sessionFile: source.sessionFile ?? null,
 				branchSnapshot: source.branchSnapshot ?? null,
 			});
-			const token = registered.get(identity) ?? randomBytes(32).toString("hex");
-			registered.set(identity, token);
+			// FORK_MOD: keyless mode reserves the empty key for the latest registered view.
+			let token = "";
+			if (config.requireKey) {
+				token = registered.get(identity) ?? randomBytes(32).toString("hex");
+				registered.set(identity, token);
+			}
 			views.set(token, { source, identity });
 			json(res, 200, { url: buildViewUrl(config.publicUrl, token, source) });
 			return;
@@ -231,9 +236,26 @@ export async function startServer(config: ViewerConfig, key: string) {
 			return;
 		}
 		if (url.pathname.startsWith("/api/")) {
-			const token = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
+			// Only the startup policy can select the keyless view.
+			const token = config.requireKey
+				? (req.headers.authorization?.replace(/^Bearer /, "") ?? "")
+				: "";
 			const view = views.get(token);
 			if (!view) {
+				if (!config.requireKey) {
+					json(res, 404, {
+						error:
+							"Open an archive in Pi with /notes web or /board viewer first.",
+					});
+					return;
+				}
+				if (!token) {
+					json(res, 401, {
+						error:
+							"This link has no viewing key. Open the viewer again with /notes web or /board viewer.",
+					});
+					return;
+				}
 				// FORK_MOD: a malformed token is a copy-paste error, a well-formed unknown one is stale or wrong.
 				const error = VIEW_TOKEN_PATTERN.test(token)
 					? "This viewer link has expired or is invalid. Run /notes web or /board viewer in Pi for a new link."

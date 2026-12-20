@@ -124,6 +124,16 @@ Use an address reachable from your browser. **Open viewer** prints a link rather
 
 The Pi agent directory defaults to `~/.pi/agent` and honors `PI_CODING_AGENT_DIR`. Existing viewer configuration and access keys remain valid. `openCommand` can be an argument array with the URL appended, or `null` for link-only output.
 
+Pi's read-only Board and Notes web viewer requires a browser key by default. To disable it, set this in the global `<Pi agent directory>/pi-agent-comms.json`:
+
+```json
+{
+	"viewer": { "requireKey": false }
+}
+```
+
+Restart the viewer server, then run `/notes web` or `/board viewer` once to open an archive. With the key disabled, anyone who can reach the viewer can read the most recently opened archive from the base URL. Pi still uses the local owner key to register archives and shut down the viewer.
+
 The archive must be on the viewer server's machine. From a shared child session, choose **Open viewer** in the owning root's Board tab. Saved child bindings do not establish archive locality, so the viewer does not guess from a matching filesystem path or copy archives over SSH.
 
 Changing the listener or public URL requires restarting the viewer server. Its automatically started process records its PID and startup errors in `<Pi agent directory>/board-viewer/server.log`. Stop that process, then choose **Open viewer** again. Restarting invalidates previous viewing links.
@@ -132,7 +142,7 @@ Changing the listener or public URL requires restarting the viewer server. Its a
 
 The browser cannot post, subscribe, change settings or select arbitrary filesystem paths. SQLite opens read-only. Markdown is sanitized, external images are blocked, and browser dependencies are served locally.
 
-Each viewing link grants access to the selected archive's boards for one folder. Treat it as a secret. The extension uses a separate owner-only access key to register archive sources. Board archives contain discussion text and should stay out of version control.
+When browser keys are required, each viewing link grants access to the selected archive's boards for one folder. Treat keyed links as secrets. Board archives contain discussion text and should stay out of version control.
 
 ## Development
 

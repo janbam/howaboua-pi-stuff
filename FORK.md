@@ -259,6 +259,11 @@ Paths below are relative to `packages/pi-codex-conversion/`.
 
 ## pi-agent-comms
 
+### Optional Notes and Board viewer key
+
+- Behavior: `viewer.requireKey` in the global `pi-agent-comms.json` defaults to true. After a restart with it set to false, the local read-only viewer serves the most recently registered archive without a browser key. Only the authenticated Pi extension can register an archive or shut down the viewer.
+- Files: `packages/pi-agent-comms/src/board/viewer/{config,index,server}.ts`, `packages/pi-agent-comms/src/board/viewer/web/{app,session}.js`, `packages/pi-agent-comms/docs/{BOARD,NOTES}.md`.
+
 ### Board viewer link error messages
 
 - Behavior: an unknown view token no longer always reports "expired". A token that is not 64 lowercase hex characters (e.g. a truncated paste) reports "This viewer key is invalid". A well-formed unknown token reports "expired or invalid".

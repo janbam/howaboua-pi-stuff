@@ -1,6 +1,6 @@
 export const $ = (id) => document.getElementById(id);
 export const initialHash = new URLSearchParams(location.hash.slice(1));
-export const token = initialHash.get("view") ?? "";
+const token = initialHash.get("view") ?? "";
 
 const THEME_KEY = "pi-comms-viewer-theme";
 const UUID_PATTERN =
@@ -85,7 +85,7 @@ function rememberEtag(key, etag, data) {
 	etagCache.set(key, { etag, data });
 }
 
-/** Authenticated JSON fetch with per-URL weak ETag caching. */
+/** Fetch viewer data with per-URL weak ETag caching. */
 export async function api(path, params = {}) {
 	const url = new URL(path, location.origin);
 	for (const [key, value] of Object.entries(params)) {
@@ -95,7 +95,8 @@ export async function api(path, params = {}) {
 	}
 	const cacheKey = url.href;
 	const cached = etagCache.get(cacheKey);
-	const headers = { Authorization: `Bearer ${token}` };
+	// FORK_MOD: omit the header when the link carries no viewer key.
+	const headers = token ? { Authorization: `Bearer ${token}` } : {};
 	if (cached) headers["If-None-Match"] = cached.etag;
 	const response = await fetch(url, {
 		headers,

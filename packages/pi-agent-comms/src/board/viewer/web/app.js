@@ -86,6 +86,9 @@ function wireGlobalControls() {
 				event.target.blur();
 				return;
 			}
+			if (appState.tab === "notes" && notes.closeTimespan()) {
+				return;
+			}
 			if (document.body.classList.contains("board-detail-open")) {
 				document.body.classList.remove("board-detail-open");
 				return;
@@ -108,6 +111,12 @@ function wireGlobalControls() {
 				event.preventDefault();
 				if (appState.tab === "notes") notes.focusSearch();
 				else board.focusSearch();
+				break;
+			case "d":
+				if (appState.tab === "notes") {
+					event.preventDefault();
+					notes.toggleTimespan();
+				}
 				break;
 			case "j":
 				event.preventDefault();

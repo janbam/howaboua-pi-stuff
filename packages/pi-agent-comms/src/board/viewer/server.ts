@@ -29,6 +29,10 @@ const assets = new Map<string, readonly [string, string]>([
 	["/session.js", ["web/session.js", "text/javascript; charset=utf-8"]],
 	["/markdown.js", ["web/markdown.js", "text/javascript; charset=utf-8"]],
 	["/notes.js", ["web/notes.js", "text/javascript; charset=utf-8"]],
+	[
+		"/timespan-picker.js",
+		["web/timespan-picker.js", "text/javascript; charset=utf-8"],
+	],
 	["/board.js", ["web/board.js", "text/javascript; charset=utf-8"]],
 	["/style.css", ["web/style.css", "text/css; charset=utf-8"]],
 	[
@@ -364,6 +368,8 @@ export async function startServer(config: ViewerConfig, key: string) {
 						contentQuery: url.searchParams.get("content"),
 						pathQuery: url.searchParams.get("path"),
 						projectQuery: url.searchParams.get("project"),
+						from: url.searchParams.get("from"),
+						to: url.searchParams.get("to"),
 						includeDeleted: url.searchParams.get("includeDeleted") === "true",
 						includeBody: url.searchParams.get("includeBody") === "true",
 						limit: parseOptionalInt(url.searchParams.get("limit"), 1, 500),
@@ -372,6 +378,18 @@ export async function startServer(config: ViewerConfig, key: string) {
 							0,
 							100_000,
 						),
+					});
+					break;
+				case "/api/notes/activity":
+					result = notesArchive.activity({
+						scope: parseNotesScope(url.searchParams.get("scope")),
+						sessionId: url.searchParams.get("sessionId"),
+						folder: url.searchParams.get("folder"),
+						query: url.searchParams.get("q"),
+						contentQuery: url.searchParams.get("content"),
+						pathQuery: url.searchParams.get("path"),
+						projectQuery: url.searchParams.get("project"),
+						includeDeleted: url.searchParams.get("includeDeleted") === "true",
 					});
 					break;
 				case "/api/notes/read":

@@ -7,6 +7,10 @@ import {
 	splitPath,
 } from "./markdown.js";
 import { $, api, appState, displayLabel, run, same, syncHash } from "./session.js";
+import {
+	createTimespanPicker,
+	formatTimespanLabel,
+} from "./timespan-picker.js";
 
 const UNASSIGNED_FOLDER = "__unassigned__";
 const PAGE_SIZE = 25;
@@ -76,9 +80,16 @@ export function createNotesController() {
 		return state;
 	}
 
+	function hasActiveTimespan() {
+		return Boolean(ns.filters.from || ns.filters.to);
+	}
+
 	function hasActiveFilters() {
 		return Boolean(
-			ns.filters.content || ns.filters.path || ns.filters.project,
+			ns.filters.content ||
+				ns.filters.path ||
+				ns.filters.project ||
+				hasActiveTimespan(),
 		);
 	}
 
@@ -196,6 +207,22 @@ export function createNotesController() {
 		$("notes-filters-clear").hidden = !hasActiveFilters();
 	}
 
+	function syncTimespanTriggerUi() {
+		const btn = $("notes-filter-time-btn");
+		const chipRow = $("notes-timespan-chip-row");
+		const chipBtn = $("notes-timespan-chip");
+		const active = hasActiveTimespan();
+		const label = formatTimespanLabel(ns.filters.from, ns.filters.to);
+		btn.classList.toggle("is-active", active);
+		btn.setAttribute("aria-expanded", String(timespanPicker.isOpen()));
+		btn.title = active
+			? `Timespan: ${label} (d)`
+			: "Filter by date & time (d)";
+		// Show the removable range summary chip when active and the drawer is closed.
+		chipRow.hidden = !active || timespanPicker.isOpen();
+		if (active) chipBtn.textContent = label;
+	}
+
 	function syncFilterInputsFromState() {
 		const map = [
 			["notes-filter-content", "notes-filter-content-clear", ns.filters.content],
@@ -207,6 +234,7 @@ export function createNotesController() {
 			if (input.value !== value) input.value = value;
 			$(clearId).hidden = !value;
 		}
+		syncTimespanTriggerUi();
 		$("notes-filters-clear").hidden = !hasActiveFilters();
 	}
 
@@ -464,8 +492,8 @@ export function createNotesController() {
 			const projBtn = node("button", "project-pill", projLabel);
 			projBtn.type = "button";
 			projBtn.title = item.folder
-				? `Focus project ${item.folder} in Current`
-				: "Focus Unassigned notes in Current";
+				? `Focus project ${item.folder} in Selection`
+				: "Focus Unassigned notes in Selection";
 			projBtn.onclick = (event) => {
 				event.stopPropagation();
 				void run(() => focusCurrentProject(item.folder, projLabel));
@@ -514,39 +542,7 @@ export function createNotesController() {
 			titleCluster.append(node("span", "deleted-badge", "deleted"));
 		}
 
-		topRow.append(titleCluster);
-		header.append(topRow);
-
-		// Second row: session/date metadata on the left, compact action buttons on the right
-		const metaRow = node("div", "note-card-meta-row");
-		const metaStrip = node("div", "note-meta-strip");
-		const sessionBtn = node("button", "meta-link-btn", sessionDisplayChip(item));
-		sessionBtn.type = "button";
-		sessionBtn.title = `Focus session ${item.sessionLabel} (${item.sessionId}) in Current`;
-		sessionBtn.onclick = (event) => {
-			event.stopPropagation();
-			void run(() =>
-				focusCurrentSession(
-					item.sessionId,
-					item.sessionLabel,
-					item.folder,
-					item.folderLabel,
-				),
-			);
-		};
-		metaStrip.append(sessionBtn);
-
-		const metaParts = [
-			`Updated ${formatMinuteDate(state.detail?.updatedAt ?? item.updatedAt)}`,
-			formatBytes(state.detail?.bytes ?? item.bytes),
-			...(item.matchCount
-				? [`${item.matchCount} ${item.matchCount === 1 ? "hit" : "hits"}`]
-				: []),
-		];
-		for (const part of metaParts) {
-			metaStrip.append(node("span", "meta-sep", "·"), node("span", "", part));
-		}
-
+		// Top-right action toolbar placed beside project/path/version on the header top row.
 		const toolbar = node("div", "note-toolbar");
 		const resolvedText = resolvedCardText(item, state);
 		const activeText = resolvedText ?? "";
@@ -616,7 +612,40 @@ export function createNotesController() {
 		}
 
 		toolbar.append(copyMdBtn, copyPathBtn, rawBtn, diffBtn, resumeBtn);
-		metaRow.append(metaStrip, toolbar);
+		topRow.append(titleCluster, toolbar);
+		header.append(topRow);
+
+		// Second row: session/date metadata
+		const metaRow = node("div", "note-card-meta-row");
+		const metaStrip = node("div", "note-meta-strip");
+		const sessionBtn = node("button", "meta-link-btn", sessionDisplayChip(item));
+		sessionBtn.type = "button";
+		sessionBtn.title = `Focus session ${item.sessionLabel} (${item.sessionId}) in Selection`;
+		sessionBtn.onclick = (event) => {
+			event.stopPropagation();
+			void run(() =>
+				focusCurrentSession(
+					item.sessionId,
+					item.sessionLabel,
+					item.folder,
+					item.folderLabel,
+				),
+			);
+		};
+		metaStrip.append(sessionBtn);
+
+		const metaParts = [
+			`Updated ${formatMinuteDate(state.detail?.updatedAt ?? item.updatedAt)}`,
+			formatBytes(state.detail?.bytes ?? item.bytes),
+			...(item.matchCount
+				? [`${item.matchCount} ${item.matchCount === 1 ? "hit" : "hits"}`]
+				: []),
+		];
+		for (const part of metaParts) {
+			metaStrip.append(node("span", "meta-sep", "·"), node("span", "", part));
+		}
+
+		metaRow.append(metaStrip);
 		header.append(metaRow);
 		card.append(header);
 
@@ -764,7 +793,7 @@ export function createNotesController() {
 		const rightMeta = node("div", "note-compact-meta");
 		const sessionBtn = node("button", "meta-link-btn", sessionDisplayChip(item));
 		sessionBtn.type = "button";
-		sessionBtn.title = `Focus session ${item.sessionLabel} in Current`;
+		sessionBtn.title = `Focus session ${item.sessionLabel} in Selection`;
 		sessionBtn.onclick = (event) => {
 			event.stopPropagation();
 			void run(() =>
@@ -979,9 +1008,9 @@ export function createNotesController() {
 			};
 			header.append(trigger);
 
-			const focusBtn = node("button", "tool-btn project-focus-btn", "Current →");
+			const focusBtn = node("button", "tool-btn project-focus-btn", "Selection →");
 			focusBtn.type = "button";
-			focusBtn.title = `Open ${group.displayLabel} in Current view`;
+			focusBtn.title = `Open ${group.displayLabel} in Selection view`;
 			focusBtn.onclick = (event) => {
 				event.stopPropagation();
 				void run(() => focusCurrentProject(group.folder, group.displayLabel));
@@ -1131,7 +1160,7 @@ export function createNotesController() {
 				target.folderLabel || folderBaseLabel(target.folder),
 			);
 			projBtn.type = "button";
-			projBtn.title = `Switch Current to whole project ${target.folder}`;
+			projBtn.title = `Switch Selection to whole project ${target.folder}`;
 			projBtn.onclick = () => {
 				void run(() =>
 					focusCurrentProject(
@@ -1245,7 +1274,7 @@ export function createNotesController() {
 				node(
 					"p",
 					"",
-					"Every word in Content, Path, and Project must match (AND). Try relaxing one of the filter fields.",
+					"Every word in Content, Path, and Project plus the active timespan must match (AND). Try relaxing one of the filters.",
 				),
 			);
 			const actions = node("div", "empty-actions");
@@ -1323,8 +1352,25 @@ export function createNotesController() {
 			content: ns.filters.content,
 			path: ns.filters.path,
 			project: ns.filters.project,
+			from: ns.filters.from,
+			to: ns.filters.to,
 			includeDeleted: ns.includeDeleted ? "true" : "",
 		};
+	}
+
+	/** Fetch activity timestamps for the active scope + non-time filters to power calendar dots and counts. */
+	async function refreshTimespanActivity() {
+		if (!timespanPicker.isOpen()) return;
+		const scopeParams =
+			ns.mode === "current" ? currentTargetParams() : { scope: "all" };
+		const activity = await api("/api/notes/activity", {
+			...scopeParams,
+			content: ns.filters.content,
+			path: ns.filters.path,
+			project: ns.filters.project,
+			includeDeleted: ns.includeDeleted ? "true" : "",
+		});
+		timespanPicker.setActivity(activity);
 	}
 
 	function currentTargetParams() {
@@ -1485,6 +1531,9 @@ export function createNotesController() {
 	async function loadActiveMode(forceRender = false) {
 		await loadMetaCounts();
 		const filterParams = sharedFilterParams();
+		if (timespanPicker.isOpen()) {
+			await refreshTimespanActivity();
+		}
 
 		if (ns.mode === "all") {
 			const res = await fetchAllNotesRange(filterParams, ns.allLimit);
@@ -1611,25 +1660,56 @@ export function createNotesController() {
 		await loadActiveMode(true);
 	}
 
-	function scheduleFilterReload() {
+	const timespanPicker = createTimespanPicker({
+		container: $("notes-timespan-drawer"),
+		onChange: ({ from, to }) => {
+			ns.filters.from = from;
+			ns.filters.to = to;
+			syncTimespanTriggerUi();
+			$("notes-filters-clear").hidden = !hasActiveFilters();
+			scheduleFilterReload(75);
+		},
+		onClose: () => {
+			syncTimespanTriggerUi();
+		},
+	});
+
+	function scheduleFilterReload(delayMs = 140) {
 		clearTimeout(filterTimer);
 		filterTimer = setTimeout(() => {
 			ns.allLimit = PAGE_SIZE;
 			collapsedWhileFiltering.clear();
 			syncHash();
 			void run(() => loadActiveMode(true));
-		}, 140);
+		}, delayMs);
 	}
 
 	function clearAllFilters() {
+		clearTimeout(filterTimer);
 		ns.filters.content = "";
 		ns.filters.path = "";
 		ns.filters.project = "";
+		ns.filters.from = "";
+		ns.filters.to = "";
 		ns.allLimit = PAGE_SIZE;
 		collapsedWhileFiltering.clear();
+		timespanPicker.syncFromExternal("", "");
 		syncFilterInputsFromState();
 		syncHash();
 		void run(() => loadActiveMode(true));
+	}
+
+	function toggleTimespanPicker(forceOpen) {
+		const next =
+			forceOpen !== undefined ? Boolean(forceOpen) : !timespanPicker.isOpen();
+		if (next) {
+			timespanPicker.syncFromExternal(ns.filters.from, ns.filters.to);
+		}
+		timespanPicker.setOpen(next);
+		syncTimespanTriggerUi();
+		if (next) {
+			void run(() => refreshTimespanActivity());
+		}
 	}
 
 	function stepFocus(delta) {
@@ -1714,10 +1794,20 @@ export function createNotesController() {
 			};
 		}
 		$("notes-filters-clear").onclick = () => clearAllFilters();
+		$("notes-filter-time-btn").onclick = () => toggleTimespanPicker();
+		$("notes-timespan-chip").onclick = () => toggleTimespanPicker(true);
+		$("notes-timespan-chip-clear").onclick = () => {
+			ns.filters.from = "";
+			ns.filters.to = "";
+			timespanPicker.syncFromExternal("", "");
+			syncFilterInputsFromState();
+			scheduleFilterReload(0);
+		};
 	}
 
 	async function init() {
 		wireEvents();
+		timespanPicker.syncFromExternal(ns.filters.from, ns.filters.to);
 		syncFilterInputsFromState();
 		await loadActiveMode(true);
 	}
@@ -1732,5 +1822,11 @@ export function createNotesController() {
 		refresh,
 		stepFocus,
 		focusSearch: () => $("notes-filter-content").focus(),
+		toggleTimespan: () => toggleTimespanPicker(),
+		closeTimespan: () => {
+			if (!timespanPicker.isOpen()) return false;
+			toggleTimespanPicker(false);
+			return true;
+		},
 	};
 }

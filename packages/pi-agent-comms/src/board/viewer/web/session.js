@@ -24,6 +24,11 @@ function parseInitialCurrentTarget() {
 	return null;
 }
 
+function parseInitialIso(raw) {
+	const trimmed = raw?.trim() ?? "";
+	return trimmed && Number.isFinite(Date.parse(trimmed)) ? trimmed : "";
+}
+
 const hasDeepLinkNote = Boolean(initialHash.get("np"));
 
 export const appState = {
@@ -40,6 +45,8 @@ export const appState = {
 			content: initialHash.get("fc") ?? "",
 			path: initialHash.get("fp") ?? "",
 			project: initialHash.get("fproj") ?? "",
+			from: parseInitialIso(initialHash.get("ff")),
+			to: parseInitialIso(initialHash.get("ft")),
 		},
 		includeDeleted: false,
 		currentTarget: parseInitialCurrentTarget(),
@@ -174,6 +181,8 @@ export function buildHashUrl(overrides = {}) {
 	if (filters.content) params.set("fc", filters.content);
 	if (filters.path) params.set("fp", filters.path);
 	if (filters.project) params.set("fproj", filters.project);
+	if (filters.from) params.set("ff", filters.from);
+	if (filters.to) params.set("ft", filters.to);
 
 	const board = overrides.board ?? appState.board.board;
 	const thread = overrides.thread ?? appState.board.thread;

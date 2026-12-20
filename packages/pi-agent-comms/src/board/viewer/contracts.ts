@@ -177,6 +177,13 @@ export interface NotesListResponse {
 	hasMore?: boolean;
 }
 
+/** Minute-resolution activity buckets for calendar dots and live range counts. */
+export interface NotesActivityResponse {
+	filtered: boolean;
+	allMinutes: number[];
+	matchingMinutes?: number[];
+}
+
 export interface NoteRevisionSummary {
 	id: string;
 	version: number;

@@ -22,6 +22,7 @@ import type {
 	NoteDiffResponse,
 	NoteListItem,
 	NoteRevisionSummary,
+	NotesActivityResponse,
 	NotesListResponse,
 	NotesScope,
 	NotesScopeCounts,
@@ -85,6 +86,26 @@ interface RawNoteRow {
 export function minuteIso(ms: number): string {
 	const safe = Number.isFinite(ms) && ms > 0 ? ms : Date.now();
 	return `${new Date(safe).toISOString().slice(0, 16)}Z`;
+}
+
+/** Parse an optional ISO-8601 filter bound into minute-precision UTC ISO. */
+function parseOptionalMinuteIso(
+	raw: string | null | undefined,
+	label: string,
+): string | null {
+	const trimmed = raw?.trim() ?? "";
+	if (!trimmed) return null;
+	const parsed = Date.parse(trimmed);
+	if (!Number.isFinite(parsed)) {
+		throw new Error(`Invalid ${label} timestamp`);
+	}
+	// Format directly so valid epoch/pre-epoch bounds (e.g. 1970-01-01 in UTC+) don't fall back to Date.now().
+	return `${new Date(parsed).toISOString().slice(0, 16)}Z`;
+}
+
+/** Convert a minute-precision ISO timestamp to UTC epoch minutes. */
+function isoToEpochMinute(iso: string): number {
+	return Math.floor(Date.parse(iso) / 60_000);
 }
 
 /** Compact human-readable folder label derived from an absolute path. */
@@ -1205,45 +1226,24 @@ export class NotesArchive {
 		};
 	}
 
-	/**
-	 * List and filter notes by scope, exact folder/session target, and either
-	 * legacy free-text `query` (TUI) or structured AND fields (`contentQuery`,
-	 * `pathQuery`, `projectQuery`), with optional pagination and body hydration.
-	 */
-	list(options: {
-		scope: NotesScope;
-		sessionId?: string | null;
-		folder?: string | null;
-		query?: string | null;
-		contentQuery?: string | null;
-		pathQuery?: string | null;
-		projectQuery?: string | null;
-		includeDeleted?: boolean;
-		includeBody?: boolean;
-		limit?: number | null;
-		offset?: number | null;
-	}): NotesListResponse {
+	/** Filter collected notes by scope and optional exact session/folder target. */
+	private filterByScopeAndTarget(
+		items: readonly NoteListItem[],
+		sessions: ReadonlyMap<string, ResolvedSession>,
+		options: {
+			scope: NotesScope;
+			sessionId?: string | null;
+			folder?: string | null;
+		},
+	): NoteListItem[] {
 		const currentFolder = resolve(this.source.folder);
-		const includeDeleted = Boolean(options.includeDeleted);
-		const { sessions, items, counts } =
-			this.collectAllNoteItems(includeDeleted);
-		const query = options.query?.trim() ?? "";
-		if (query.length > MAX_QUERY_LENGTH) {
-			throw new Error("Search query is too long");
-		}
-		const queryFolded = query ? caseFold(query) : "";
-		const contentTokens = tokenizeQuery(options.contentQuery);
-		const pathTokens = tokenizeQuery(options.pathQuery);
-		const projectTokens = tokenizeQuery(options.projectQuery);
-
 		const folderFilter = options.folder?.trim() ?? "";
 		const resolvedFolderFilter =
 			folderFilter && folderFilter !== UNASSIGNED_FOLDER_FILTER
 				? resolve(folderFilter)
 				: null;
 
-		// Apply cheap scope, target, path, and project filters before loading note bodies.
-		const candidates = items.filter((item) => {
+		return items.filter((item) => {
 			const session = sessions.get(item.sessionId);
 			if (!this.matchesScope(session, options.scope, currentFolder))
 				return false;
@@ -1259,6 +1259,44 @@ export class NotesArchive {
 					return false;
 				}
 			}
+			return true;
+		});
+	}
+
+	/** Apply path, project, legacy query, and AND content filters to scoped items. */
+	private applyTextFilters(
+		scopedItems: NoteListItem[],
+		options: {
+			query?: string | null;
+			contentQuery?: string | null;
+			pathQuery?: string | null;
+			projectQuery?: string | null;
+		},
+	): {
+		filtered: boolean;
+		matched: NoteListItem[];
+		textByKey: Map<string, string> | undefined;
+	} {
+		const query = options.query?.trim() ?? "";
+		if (query.length > MAX_QUERY_LENGTH) {
+			throw new Error("Search query is too long");
+		}
+		const queryFolded = query ? caseFold(query) : "";
+		const contentTokens = tokenizeQuery(options.contentQuery);
+		const pathTokens = tokenizeQuery(options.pathQuery);
+		const projectTokens = tokenizeQuery(options.projectQuery);
+		const hasTextFilters = Boolean(
+			queryFolded ||
+			contentTokens.length > 0 ||
+			pathTokens.length > 0 ||
+			projectTokens.length > 0,
+		);
+		if (!hasTextFilters) {
+			return { filtered: false, matched: scopedItems, textByKey: undefined };
+		}
+
+		// Filter cheaply on path and project metadata before loading note bodies.
+		const candidates = scopedItems.filter((item) => {
 			if (
 				pathTokens.length > 0 &&
 				!matchesAllTokens(caseFold(item.path), pathTokens)
@@ -1277,43 +1315,81 @@ export class NotesArchive {
 		});
 
 		// Load full note texts only when content search or legacy search needs them.
-		let textByKey: Map<string, string> | undefined;
-		let matched: NoteListItem[] = candidates;
-		if (queryFolded || contentTokens.length > 0) {
-			textByKey = this.loadFullTexts(candidates);
-			const next: NoteListItem[] = [];
-			for (const item of candidates) {
-				const fullText =
-					textByKey.get(
-						`${item.sessionId}\0${item.path}\0${item.revisionId}`,
-					) ?? item.preview;
-				let matchCount = 0;
-				let snippets: string[] = [];
-				if (queryFolded) {
-					const m = matchNote(queryFolded, {
-						path: item.path,
-						text: fullText,
-						sessionLabel: item.sessionLabel,
-						folderLabel: item.folderLabel,
-					});
-					if (!m.matched) continue;
-					matchCount += m.matchCount;
-					snippets = m.snippets;
-				}
-				if (contentTokens.length > 0) {
-					const m = matchContentTokens(contentTokens, fullText);
-					if (!m.matched) continue;
-					matchCount += m.matchCount;
-					if (m.snippets.length > 0) snippets = m.snippets;
-				}
-				next.push({
-					...item,
-					matchCount,
-					...(snippets.length > 0 ? { snippets } : {}),
-				});
-			}
-			matched = next;
+		if (!queryFolded && contentTokens.length === 0) {
+			return { filtered: true, matched: candidates, textByKey: undefined };
 		}
+		const textByKey = this.loadFullTexts(candidates);
+		const matched: NoteListItem[] = [];
+		for (const item of candidates) {
+			const fullText =
+				textByKey.get(`${item.sessionId}\0${item.path}\0${item.revisionId}`) ??
+				item.preview;
+			let matchCount = 0;
+			let snippets: string[] = [];
+			if (queryFolded) {
+				const m = matchNote(queryFolded, {
+					path: item.path,
+					text: fullText,
+					sessionLabel: item.sessionLabel,
+					folderLabel: item.folderLabel,
+				});
+				if (!m.matched) continue;
+				matchCount += m.matchCount;
+				snippets = m.snippets;
+			}
+			if (contentTokens.length > 0) {
+				const m = matchContentTokens(contentTokens, fullText);
+				if (!m.matched) continue;
+				matchCount += m.matchCount;
+				if (m.snippets.length > 0) snippets = m.snippets;
+			}
+			matched.push({
+				...item,
+				matchCount,
+				...(snippets.length > 0 ? { snippets } : {}),
+			});
+		}
+		return { filtered: true, matched, textByKey };
+	}
+
+	/**
+	 * List and filter notes by scope, exact folder/session target, optional
+	 * inclusive minute-precision timespan (`from`, `to`), and either legacy
+	 * free-text `query` (TUI) or structured AND fields (`contentQuery`,
+	 * `pathQuery`, `projectQuery`), with optional pagination and body hydration.
+	 */
+	list(options: {
+		scope: NotesScope;
+		sessionId?: string | null;
+		folder?: string | null;
+		query?: string | null;
+		contentQuery?: string | null;
+		pathQuery?: string | null;
+		projectQuery?: string | null;
+		from?: string | null;
+		to?: string | null;
+		includeDeleted?: boolean;
+		includeBody?: boolean;
+		limit?: number | null;
+		offset?: number | null;
+	}): NotesListResponse {
+		const includeDeleted = Boolean(options.includeDeleted);
+		const { sessions, items, counts } =
+			this.collectAllNoteItems(includeDeleted);
+		const fromIso = parseOptionalMinuteIso(options.from, "from");
+		const toIso = parseOptionalMinuteIso(options.to, "to");
+
+		// Narrow by scope/target and inclusive minute bounds before loading bodies.
+		let scoped = this.filterByScopeAndTarget(items, sessions, options);
+		if (fromIso || toIso) {
+			scoped = scoped.filter((item) => {
+				if (fromIso && item.updatedAt < fromIso) return false;
+				if (toIso && item.updatedAt > toIso) return false;
+				return true;
+			});
+		}
+
+		const { matched, textByKey } = this.applyTextFilters(scoped, options);
 
 		// Slice requested page before optional full-body hydration.
 		const total = matched.length;
@@ -1345,6 +1421,36 @@ export class NotesArchive {
 			notes: page,
 			total,
 			hasMore,
+		};
+	}
+
+	/**
+	 * Return epoch-minute timestamps for all notes in the active scope plus
+	 * those matching active non-time filters, powering calendar dots and instant
+	 * range counts without per-click round-trips.
+	 */
+	activity(options: {
+		scope: NotesScope;
+		sessionId?: string | null;
+		folder?: string | null;
+		query?: string | null;
+		contentQuery?: string | null;
+		pathQuery?: string | null;
+		projectQuery?: string | null;
+		includeDeleted?: boolean;
+	}): NotesActivityResponse {
+		const includeDeleted = Boolean(options.includeDeleted);
+		const { sessions, items } = this.collectAllNoteItems(includeDeleted);
+		const scoped = this.filterByScopeAndTarget(items, sessions, options);
+		const allMinutes = scoped.map((item) => isoToEpochMinute(item.updatedAt));
+		const { filtered, matched } = this.applyTextFilters(scoped, options);
+		if (!filtered) {
+			return { filtered: false, allMinutes };
+		}
+		return {
+			filtered: true,
+			allMinutes,
+			matchingMinutes: matched.map((item) => isoToEpochMinute(item.updatedAt)),
 		};
 	}
 

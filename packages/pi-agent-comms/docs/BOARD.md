@@ -132,11 +132,11 @@ Pi's read-only Board and Notes web viewer requires a browser key by default. To 
 }
 ```
 
-Restart the viewer server, then run `/notes web` or `/board viewer` once to open an archive. With the key disabled, anyone who can reach the viewer can read the most recently opened archive from the base URL. Pi still uses the local owner key to register archives and shut down the viewer.
+Run `/notes web` or `/board viewer` to apply the updated setting and open an archive (or run `bun run viewer:restart` from a source checkout). With the key disabled, anyone who can reach the viewer can read the most recently opened archive from the base URL. Pi still uses the local owner key to register archives and shut down the viewer.
 
 The archive must be on the viewer server's machine. From a shared child session, choose **Open viewer** in the owning root's Board tab. Saved child bindings do not establish archive locality, so the viewer does not guess from a matching filesystem path or copy archives over SSH.
 
-Changing the listener or public URL requires restarting the viewer server. Its automatically started process records its PID and startup errors in `<Pi agent directory>/board-viewer/server.log`. Stop that process, then choose **Open viewer** again. Restarting invalidates previous viewing links.
+Changing the listener, public URL, or browser key policy takes effect automatically the next time you run `/notes web` or `/board viewer` (Pi shuts down stale or reconfigured local viewer daemons via `POST /api/shutdown` and starts the updated server). From a source checkout you can also run `bun run viewer:restart` to rebuild and restart the daemon while restoring the active archive. Its automatically started process records its PID and startup errors in `<Pi agent directory>/board-viewer/server.log`. Restarting invalidates previous keyed viewing links.
 
 ## Read-only viewer
 

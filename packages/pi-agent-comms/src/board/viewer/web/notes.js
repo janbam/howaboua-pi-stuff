@@ -6,11 +6,18 @@ import {
 	renderMarkdownInto,
 	splitPath,
 } from "./markdown.js";
-import { $, api, appState, displayLabel, run, syncHash } from "./session.js";
+import { $, api, appState, displayLabel, run, same, syncHash } from "./session.js";
 
 const UNASSIGNED_FOLDER = "__unassigned__";
 const PAGE_SIZE = 25;
 const SOFT_CAP_THRESHOLD_PX = 560;
+
+/** Quote a shell argument when it contains whitespace or shell syntax. */
+function shellQuote(value) {
+	return value && !/[^\w./-]/.test(value)
+		? value
+		: `'${value.replaceAll("'", "'\\''")}'`;
+}
 
 /**
  * Create the Notes workspace controller supporting three views:
@@ -24,6 +31,16 @@ export function createNotesController() {
 	let allSessionsCache = [];
 	let lastFetchSignature = "";
 	let kbdFocusIndex = -1;
+	/** Filters and server offset for the All Notes results currently on screen. */
+	let allNotesPage = null;
+	let nextPageQueued = false;
+	const loadMoreBtn = $("notes-load-more");
+	const allNotesEndObserver = new IntersectionObserver(
+		(entries) => {
+			if (entries.at(-1)?.isIntersecting) requestNextAllNotesPage();
+		},
+		{ root: $("notes-scroll") },
+	);
 
 	// Per-note interactive UI state preserved across refreshes.
 	const cardStates = new Map();
@@ -584,7 +601,21 @@ export function createNotesController() {
 			});
 		};
 
-		toolbar.append(copyMdBtn, copyPathBtn, rawBtn, diffBtn);
+		// Use the card's source session even when the viewer was opened elsewhere.
+		const resumeBtn = node("button", "tool-btn", "Resume");
+		resumeBtn.type = "button";
+		resumeBtn.disabled = !item.folder;
+		resumeBtn.title = item.folder
+			? "Copy command to resume this Pi session"
+			: "Session folder unavailable";
+		if (item.folder) {
+			resumeBtn.onclick = () => {
+				const command = `cd ${shellQuote(item.folder)} && pi --session ${shellQuote(item.sessionId)}`;
+				void copyWithFeedback(command, resumeBtn, "Resume");
+			};
+		}
+
+		toolbar.append(copyMdBtn, copyPathBtn, rawBtn, diffBtn, resumeBtn);
 		metaRow.append(metaStrip, toolbar);
 		header.append(metaRow);
 		card.append(header);
@@ -845,9 +876,17 @@ export function createNotesController() {
 		return groups;
 	}
 
+	/** Keep manual loading available and check whether the new end is visible. */
+	function updateAllNotesPagination() {
+		allNotesEndObserver.unobserve(loadMoreBtn);
+		loadMoreBtn.hidden = !ns.allHasMore;
+		if (loadMoreBtn.hidden) return;
+		loadMoreBtn.textContent = `Load more notes (${ns.allItems.length} of ${ns.allTotal})`;
+		allNotesEndObserver.observe(loadMoreBtn);
+	}
+
 	function renderAllNotesView() {
 		const content = $("notes-content");
-		const loadMoreBtn = $("notes-load-more");
 		$("current-focus-bar").hidden = true;
 		updateToolbarControls();
 
@@ -873,10 +912,7 @@ export function createNotesController() {
 		}
 		content.replaceChildren(stream);
 
-		loadMoreBtn.hidden = !ns.allHasMore;
-		if (ns.allHasMore) {
-			loadMoreBtn.textContent = `Load more notes (${ns.allItems.length} of ${ns.allTotal})`;
-		}
+		updateAllNotesPagination();
 	}
 
 	function renderProjectsView() {
@@ -1373,14 +1409,37 @@ export function createNotesController() {
 		return { notes: collected, total, hasMore };
 	}
 
+	/** Share one queued page load between scrolling and clicking Load more. */
+	function requestNextAllNotesPage() {
+		if (nextPageQueued) return;
+		nextPageQueued = true;
+		void run(async () => {
+			try {
+				await loadMoreAllNotes();
+			} finally {
+				nextPageQueued = false;
+			}
+		});
+	}
+
+	/** Append a page from the same query as the cards already on screen. */
 	async function loadMoreAllNotes() {
-		if (!ns.allHasMore) return;
+		const page = allNotesPage;
+		if (
+			appState.tab !== "notes" ||
+			ns.mode !== "all" ||
+			!ns.allHasMore ||
+			!page ||
+			!same(page.filterParams, sharedFilterParams())
+		) {
+			return;
+		}
 		const res = await api("/api/notes/list", {
 			scope: "all",
-			...sharedFilterParams(),
+			...page.filterParams,
 			includeBody: "true",
 			limit: PAGE_SIZE,
-			offset: ns.allItems.length,
+			offset: page.offset,
 		});
 		const seen = new Set(
 			ns.allItems.map((item) => noteKey(item.sessionId, item.path)),
@@ -1389,10 +1448,16 @@ export function createNotesController() {
 			(item) => !seen.has(noteKey(item.sessionId, item.path)),
 		);
 		await refreshOpenCards(fresh);
+
+		// Filters can change while the request is in flight. Let their reload replace the stream.
+		if (!same(page.filterParams, sharedFilterParams())) return;
+
+		// A live archive can repeat cards across pages. Advance by rows read from the server.
+		page.offset += res.notes.length;
 		ns.allItems = [...ns.allItems, ...fresh];
 		ns.allLimit = Math.max(ns.allLimit, ns.allItems.length);
 		ns.allTotal = res.total;
-		ns.allHasMore = Boolean(res.hasMore);
+		ns.allHasMore = Boolean(res.hasMore && res.notes.length);
 		lastFetchSignature = JSON.stringify({
 			mode: "all",
 			counts: ns.counts,
@@ -1411,11 +1476,7 @@ export function createNotesController() {
 					}),
 				);
 			}
-			const loadMoreBtn = $("notes-load-more");
-			loadMoreBtn.hidden = !ns.allHasMore;
-			if (ns.allHasMore) {
-				loadMoreBtn.textContent = `Load more notes (${ns.allItems.length} of ${ns.allTotal})`;
-			}
+			updateAllNotesPagination();
 		} else {
 			renderAllNotesView();
 		}
@@ -1436,6 +1497,7 @@ export function createNotesController() {
 			});
 			if (!forceRender && sig === lastFetchSignature) return;
 			lastFetchSignature = sig;
+			allNotesPage = { filterParams, offset: res.notes.length };
 			ns.allItems = res.notes;
 			ns.allTotal = res.total;
 			ns.allHasMore = res.hasMore;
@@ -1625,9 +1687,7 @@ export function createNotesController() {
 			void run(() => loadActiveMode(true));
 		};
 
-		$("notes-load-more").onclick = () => {
-			void run(() => loadMoreAllNotes());
-		};
+		loadMoreBtn.onclick = requestNextAllNotesPage;
 
 		const filterSpecs = [
 			["notes-filter-content", "notes-filter-content-clear", "content"],

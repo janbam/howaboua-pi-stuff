@@ -838,8 +838,13 @@ input[type="checkbox"] {
 	transition: background 110ms ease, border-color 110ms ease;
 }
 
-.tool-btn:hover {
+.tool-btn:enabled:hover {
 	background: var(--bg-hover);
+}
+
+.tool-btn:disabled {
+	color: var(--muted);
+	cursor: not-allowed;
 }
 
 .tool-btn[aria-pressed="true"],

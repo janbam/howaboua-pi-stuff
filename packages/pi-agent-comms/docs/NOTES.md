@@ -101,6 +101,8 @@ recovery keep their existing Notes settings.
 
 To disable the browser key for the local web viewer, see [Browser access](BOARD.md#browser-access).
 
+In the local web viewer, **Resume** copies a shell command that changes to the note’s original working directory and opens its Pi session. **All Notes** loads older notes as you reach the bottom of the list.
+
 ### Notes settings
 
 `/notes settings` opens the settings panel in interactive Pi (also reachable with `s` from `/notes`, or Tab from `/board`). It shows continuity status, storage counts, quick launchers (**Open notes viewer** and **Open web viewer**), and rollover options. Changes save immediately.

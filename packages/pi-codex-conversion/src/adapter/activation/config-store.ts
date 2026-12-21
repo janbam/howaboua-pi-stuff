@@ -317,6 +317,7 @@ const OWNED_SECTION_KEYS: Record<string, readonly string[]> = {
 	prompt: [
 		"heavySystemPromptOverwrite",
 		"currentTimeReminderMinutes",
+		"elapsedTimeNotice", // FORK_MOD: clear the elapsed notice project override with other toolkit settings.
 		"appendSystemPromptFile",
 	],
 	tools: [

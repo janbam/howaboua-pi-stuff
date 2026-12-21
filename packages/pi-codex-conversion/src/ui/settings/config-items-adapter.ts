@@ -6,7 +6,7 @@ import {
 	normalizeModelScopeMode,
 	withModelScopeOverride,
 } from "../../adapter/activation/model-scope.ts";
-import { type ConfigSetting, setting } from "./config-items-shared.ts";
+import { type ConfigSetting, setting, toggle } from "./config-items-shared.ts";
 
 export function buildAdapterSettings(
 	config: CodexConversionConfig,
@@ -87,6 +87,17 @@ export function buildAdapterSettings(
 						value === "30 mins" ? 30 : value === "60 mins" ? 60 : 0,
 				},
 			}),
+		),
+		// FORK_MOD: opt in to elapsed notices independently of periodic time reminders.
+		toggle(
+			"elapsedTimeNotice",
+			"Elapsed time before prompts",
+			config.prompt.elapsedTimeNotice,
+			(elapsedTimeNotice, current) => ({
+				...current,
+				prompt: { ...current.prompt, elapsedTimeNotice },
+			}),
+			"Tell the model how long it has been since its last final response when a normal prompt arrives. Requires developer message support.",
 		),
 		{
 			item: {

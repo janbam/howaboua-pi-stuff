@@ -19,7 +19,10 @@ import {
 	supportsCodexReasoningUpdates,
 	type CodexReasoningUpdate,
 } from "./reasoning-updates.ts";
-import { isChronologicalDeveloperEntryType } from "@howaboua/pi-codex-wire/developer-history";
+import {
+	CODEX_ELAPSED_TIME_NOTICE_TYPE, // FORK_MOD: keep elapsed notices developer-only.
+	isChronologicalDeveloperEntryType,
+} from "@howaboua/pi-codex-wire/developer-history";
 import {
 	REMOTE_DELIVERY_MESSAGE,
 	REMOTE_DELIVERY_RECEIVER,
@@ -90,6 +93,7 @@ export class CodexDeveloperMessageBridge {
 			if (!active) {
 				if (
 					message.customType !== REMOTE_DELIVERY_MESSAGE &&
+					message.customType !== CODEX_ELAPSED_TIME_NOTICE_TYPE && // FORK_MOD: elide saved elapsed notices on unsupported routes.
 					(message.customType !== CODEX_REASONING_UPDATE_TYPE ||
 						customMetadata !== undefined)
 				)

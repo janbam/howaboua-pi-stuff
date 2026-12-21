@@ -4,6 +4,8 @@ import { isCodexDeveloperMessageDetails } from "./developer-delivery/contract.js
 
 export const CODEX_CONTEXT_BRIEFING_TYPE = "codex-context-briefing";
 export const CODEX_CURRENT_TIME_REMINDER_TYPE = "codex-current-time-reminder";
+// FORK_MOD: storage-only notice appended immediately before an incoming user message.
+export const CODEX_ELAPSED_TIME_NOTICE_TYPE = "codex-elapsed-time-notice";
 export const CODEX_TOOLKIT_UPDATE_TYPE = "codex-toolkit-update";
 export const CODEX_BINDING_STATUS_TYPES = {
 	ts: "codex-notebook-status",
@@ -12,6 +14,7 @@ export const CODEX_BINDING_STATUS_TYPES = {
 
 const CONTENT_ENTRY_TYPES = new Set<string>([
 	CODEX_CONTEXT_BRIEFING_TYPE,
+	CODEX_ELAPSED_TIME_NOTICE_TYPE, // FORK_MOD: project elapsed notices through the shared replay path.
 	CODEX_TOOLKIT_UPDATE_TYPE,
 	CODEX_BINDING_STATUS_TYPES.ts,
 	CODEX_BINDING_STATUS_TYPES.vm,

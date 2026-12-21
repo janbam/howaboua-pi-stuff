@@ -18,6 +18,8 @@ export interface CodexConversionConfig {
 	prompt: {
 		heavySystemPromptOverwrite: boolean;
 		currentTimeReminderMinutes: 0 | 30 | 60;
+		/** FORK_MOD: Show the elapsed time since the last final before each normal turn. */
+		elapsedTimeNotice: boolean;
 		/** Include the optional per-user Codex prompt appendix. */
 		appendSystemPromptFile: boolean;
 	};
@@ -60,6 +62,7 @@ export const DEFAULT_CODEX_CONVERSION_CONFIG: CodexConversionConfig = {
 	prompt: {
 		heavySystemPromptOverwrite: false,
 		currentTimeReminderMinutes: 0,
+		elapsedTimeNotice: false, // FORK_MOD: elapsed notices are opt-in.
 		appendSystemPromptFile: true,
 	},
 	scope: { mode: "all", modelOverrides: {} },

@@ -8,6 +8,7 @@ import {
 	ResponsesInputCarriers,
 	toResponsesDeveloperItem,
 } from "@howaboua/pi-codex-wire/developer-carriers";
+import { CODEX_ELAPSED_TIME_NOTICE_TYPE } from "@howaboua/pi-codex-wire/developer-history"; // FORK_MOD: keep elapsed notices developer-only.
 import {
 	isNotebookExecutionMode,
 	isStatefulExecutionMode,
@@ -192,7 +193,15 @@ export function createCodexTurnLifecycle(
 				if (prepareDeveloperMessages)
 					return { messages: prepareDeveloperMessages(messages, ctx) };
 				messages = messages.filter(filterUnsupportedCodexDeveloperMessages);
-				if (!standaloneDeveloperRole(ctx)) return { messages };
+				// FORK_MOD: elide saved elapsed notices when the route cannot represent their role.
+				if (!standaloneDeveloperRole(ctx))
+					return {
+						messages: messages.filter(
+							(message) =>
+								message.role !== "custom" ||
+								message.customType !== CODEX_ELAPSED_TIME_NOTICE_TYPE,
+						),
+					};
 				const seen = new Set<string>();
 				return {
 					messages: messages.map((message) => {

@@ -211,6 +211,12 @@ OpenAI voice moved from Codex Conversion to Live Voice in upstream #639.
 
 Paths below are relative to `packages/pi-codex-conversion/`.
 
+### Elapsed time before prompts
+
+- Behavior: the opt-in `prompt.elapsedTimeNotice` setting in `/pcc` General records a developer notice immediately before each normal user prompt on routes that support developer messages. The gap uses the persisted end time of the last successful final response on the active branch. The first prompt and mid-turn steering are skipped. Existing notices keep their text and position on replay.
+- Fork-only file: `src/adapter/elapsed-time-notice.ts`.
+- Shared files: `src/adapter/activation/config-{contract,document,normalize,store}.ts`, `src/extension/{events,turn-lifecycle}.ts`, `src/ui/settings/config-items-adapter.ts`, `README.md`, `../pi-codex-wire/src/developer-history.ts`, `../pi-codex-provider/src/adapter/developer-messages.ts`.
+
 ### Full deferred tool descriptions
 
 - Issue: #56 (`FORK_MOD`)

@@ -3,21 +3,12 @@ import type {
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { registerDeveloperMessageHost } from "@howaboua/pi-codex-wire/developer-delivery";
+import { supportsResponsesDeveloperRole } from "@howaboua/pi-codex-wire/developer-carriers"; // FORK_MOD: respect the route's developer role opt-out.
 import {
 	isAdapterRuntime,
 	resolveAdapterRuntimePlanForState,
 } from "../adapter/activation/runtime-plan.ts";
 import type { AdapterState } from "../adapter/activation/state.ts";
-
-export function usesResponsesDeveloperMessages(
-	model: ExtensionContext["model"],
-): boolean {
-	return (
-		model?.api === "openai-responses" ||
-		model?.api === "openai-codex-responses" ||
-		model?.api === "azure-openai-responses"
-	);
-}
 
 export function toolkitDeveloperMessagesActive(
 	ctx: Pick<ExtensionContext, "model">,
@@ -25,7 +16,7 @@ export function toolkitDeveloperMessagesActive(
 ): boolean {
 	return (
 		isAdapterRuntime(resolveAdapterRuntimePlanForState(ctx, state)) &&
-		usesResponsesDeveloperMessages(ctx.model)
+		supportsResponsesDeveloperRole(ctx.model) // FORK_MOD: respect the route's developer role opt-out.
 	);
 }
 

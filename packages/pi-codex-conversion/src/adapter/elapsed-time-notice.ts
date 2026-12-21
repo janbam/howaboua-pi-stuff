@@ -5,7 +5,10 @@ import type {
 	SessionEntry,
 	SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
-import { CODEX_ELAPSED_TIME_NOTICE_TYPE } from "@howaboua/pi-codex-wire/developer-history";
+import {
+	CODEX_ELAPSED_TIME_NOTICE_ID,
+	CODEX_ELAPSED_TIME_NOTICE_TYPE,
+} from "@howaboua/pi-codex-wire/developer-history";
 import type { CodexDeveloperMessageDetails } from "../developer-messages.ts";
 
 /** Format a wall-clock gap with at most two units and no fractional values. */
@@ -37,44 +40,49 @@ export function registerElapsedTimeNotice(
 	pi: ExtensionAPI,
 	isEnabled: () => boolean,
 ): void {
-	let midWork = false;
+	let awaitingUserKickoff = false;
 
-	// Track delivered messages using pi-reply's classification, including during retries.
+	// Pi prepares fresh user runs here. Steering and follow-ups drained by a
+	// continuing run never pass this boundary, even when they start a retry.
+	pi.on("before_agent_start", (event) => {
+		awaitingUserKickoff = event.messageType === "user";
+	});
 	pi.on("agent_settled", () => {
-		midWork = false;
+		awaitingUserKickoff = false;
 	});
 	pi.on("session_start", () => {
-		midWork = false;
+		awaitingUserKickoff = false;
 	});
 	pi.on("message_end", ({ message }, ctx) => {
-		if (message.role === "assistant") {
-			if (message.stopReason === "error" || message.stopReason === "aborted")
-				return;
-			midWork = message.content.some((block) => block.type === "toolCall");
-			return;
-		}
-		if (message.role !== "user" || midWork || !isEnabled()) return;
+		if (message.role !== "user" || !awaitingUserKickoff) return;
+		awaitingUserKickoff = false;
+		if (!isEnabled()) return;
 
 		// Use the latest successful final on this branch, even if it has been compacted.
 		const previousFinal = ctx.sessionManager
 			.getBranch()
 			.findLast(isSuccessfulFinal);
 		if (!previousFinal) return;
-		// Pi measures streamed duration from request start. Older responses and
-		// deferred results may only have the session entry's persistence time.
+		// A retry may replace the message timestamp while keeping the original
+		// stream clock. Persistence bounds the finish and covers missing duration.
 		const { timestamp, durationMs } = previousFinal.message;
+		const persistedAt = Date.parse(previousFinal.timestamp);
+		const streamedEnd = timestamp + (durationMs ?? Number.NaN);
 		const finishedAt =
-			durationMs === undefined
-				? Date.parse(previousFinal.timestamp)
-				: timestamp + durationMs;
+			Number.isFinite(streamedEnd) && streamedEnd <= persistedAt
+				? streamedEnd
+				: persistedAt;
 		if (!Number.isFinite(finishedAt)) return;
 
-		// Pi persists the user message after this hook. Append storage-only history
-		// here so normal projection and replay place the notice before that message.
+		// Pi persists the returned user message after this hook. Share its notice
+		// ID so a branch that keeps only the notice cannot pair it with another prompt.
+		const id = randomUUID();
 		pi.appendEntry(CODEX_ELAPSED_TIME_NOTICE_TYPE, {
 			protocol: 1,
-			id: randomUUID(),
+			id,
 			content: `[${formatElapsedTime(Date.now() - finishedAt)} since your last response]`,
 		} satisfies CodexDeveloperMessageDetails & { content: string });
+		const linkedPrompt = { ...message, [CODEX_ELAPSED_TIME_NOTICE_ID]: id };
+		return { message: linkedPrompt };
 	});
 }

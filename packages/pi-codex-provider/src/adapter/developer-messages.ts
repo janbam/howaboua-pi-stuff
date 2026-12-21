@@ -4,6 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { prepareRequestOnlyCustomMessage } from "./replay/request-provenance.ts";
 import {
 	ResponsesInputCarriers,
+	supportsResponsesDeveloperRole, // FORK_MOD: respect the route's elapsed notice capability.
 	toResponsesDeveloperItem,
 } from "@howaboua/pi-codex-wire/developer-carriers";
 import {
@@ -20,6 +21,7 @@ import {
 	type CodexReasoningUpdate,
 } from "./reasoning-updates.ts";
 import {
+	filterOrphanedElapsedTimeNotices, // FORK_MOD: validate native replay slices too.
 	isChronologicalDeveloperEntryType,
 	projectElapsedTimeNoticeFallback, // FORK_MOD: elapsed notice fallback projection.
 } from "@howaboua/pi-codex-wire/developer-history";
@@ -52,6 +54,11 @@ export class CodexDeveloperMessageBridge {
 		model?: Model<Api>,
 		persistedCustomTypes?: ReadonlySet<string>,
 	): AgentMessage[] {
+		// FORK_MOD: native replay may pass a slice without the original prompt.
+		messages =
+			active && supportsResponsesDeveloperRole(model)
+				? filterOrphanedElapsedTimeNotices(messages)
+				: projectElapsedTimeNoticeFallback(messages);
 		const execCalls = new Set(
 			messages.flatMap((message) =>
 				message.role === "assistant"
@@ -141,8 +148,7 @@ export class CodexDeveloperMessageBridge {
 				content: this.carriers.stage(id, value, seen),
 			});
 		}
-		// FORK_MOD: merge elapsed notices only when there is no native developer role.
-		return active ? projected : projectElapsedTimeNoticeFallback(projected);
+		return projected;
 	}
 
 	rewritePayload(

@@ -14,6 +14,7 @@ import {
 	SettingsManager,
 	type ExtensionAPI,
 	type ExtensionContext,
+	type MessageEndEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { CODEX_ELAPSED_TIME_NOTICE_TYPE } from "@howaboua/pi-codex-wire/developer-history";
 import {
@@ -30,13 +31,16 @@ function noticeHarness(
 ) {
 	const handlers = new Map<
 		string,
-		(event: unknown, ctx: ExtensionContext) => void
+		(event: unknown, ctx: ExtensionContext) => MessageEndEventResult | void
 	>();
 	const ctx = { sessionManager } as ExtensionContext;
 	const pi = {
 		on: (
 			name: string,
-			handler: (event: unknown, ctx: ExtensionContext) => void,
+			handler: (
+				event: unknown,
+				ctx: ExtensionContext,
+			) => MessageEndEventResult | void,
 		) => {
 			handlers.set(name, handler);
 		},
@@ -46,9 +50,16 @@ function noticeHarness(
 	} as unknown as ExtensionAPI;
 	registerElapsedTimeNotice(pi, () => enabled);
 	return {
-		deliver(message: UserMessage | AssistantMessage) {
-			handlers.get("message_end")!({ message }, ctx);
-			return sessionManager.appendMessage(message);
+		deliver(
+			message: UserMessage | AssistantMessage,
+			kickoff = message.role === "user",
+		) {
+			if (kickoff)
+				handlers.get("before_agent_start")!({ messageType: "user" }, ctx);
+			const result = handlers.get("message_end")!({ message }, ctx);
+			const finalized = result?.message ?? message;
+			assert.ok(finalized.role === "user" || finalized.role === "assistant");
+			return sessionManager.appendMessage(finalized);
 		},
 		settle() {
 			handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
@@ -106,27 +117,32 @@ test("the first prompt and later prompts with elapsed notices disabled add no en
 	}
 });
 
-test("failed attempts preserve mid-turn state until settlement, while a final clears it immediately", (t) => {
+test("only run kickoffs receive notices, including after a retry with inconsistent timing", (t) => {
 	const session = SessionManager.inMemory();
 	const harness = noticeHarness(session);
 	const finalId = harness.deliver(assistant("stop"));
 	const finish = Date.parse(session.getEntry(finalId)!.timestamp);
-	t.mock.method(Date, "now", () => finish + 45_000);
+	const clock = t.mock.method(Date, "now", () => finish + 45_000);
 	harness.settle();
 	harness.deliver({ role: "user", content: "Run start", timestamp: 1 });
-	harness.deliver(assistant("toolUse"));
 	harness.deliver(assistant("error"));
-	harness.deliver({
-		role: "user",
-		content: "Steer while retrying",
-		timestamp: 2,
-	});
+	harness.deliver(
+		{
+			role: "user",
+			content: "Steer while retrying",
+			timestamp: 2,
+		},
+		false,
+	);
 	harness.deliver(assistant("aborted"));
-	harness.deliver({
-		role: "user",
-		content: "Steer before settling",
-		timestamp: 3,
-	});
+	harness.deliver(
+		{
+			role: "user",
+			content: "Steer before settling",
+			timestamp: 3,
+		},
+		false,
+	);
 	assert.equal(harness.notices().length, 1);
 
 	harness.settle();
@@ -144,13 +160,30 @@ test("failed attempts preserve mid-turn state until settlement, while a final cl
 	);
 
 	harness.deliver(assistant("toolUse"));
-	harness.deliver(assistant("stop"));
-	harness.deliver({
-		role: "user",
-		content: "Follow-up after final",
-		timestamp: 5,
+	const retriedId = harness.deliver({
+		...assistant("stop", finish - 1_000),
+		durationMs: 120_000,
 	});
-	assert.equal(harness.notices().length, 3);
+	harness.deliver(
+		{
+			role: "user",
+			content: "Follow-up after final",
+			timestamp: 5,
+		},
+		false,
+	);
+	assert.equal(harness.notices().length, 2);
+	const retriedFinish = Date.parse(session.getEntry(retriedId)!.timestamp);
+	clock.mock.mockImplementation(() => retriedFinish + 10_000);
+	harness.deliver({ role: "user", content: "Next run", timestamp: 6 });
+	const notices = harness.notices();
+	assert.equal(notices.length, 3);
+	const retriedNotice = notices[2];
+	assert.ok(retriedNotice);
+	assert.equal(
+		(retriedNotice.data as { content: string }).content,
+		"[10s since your last response]",
+	);
 });
 
 test("response duration fixes the gap before the prompt and replay keeps both together", (t) => {
@@ -186,11 +219,19 @@ test("response duration fixes the gap before the prompt and replay keeps both to
 		id: (notice.data as { id: string }).id,
 		content: "[2h 14m since your last response]",
 	});
-	assert.deepEqual(messages.at(-1), prompt);
+	const recordedPrompt = messages.at(-1);
+	assert.ok(recordedPrompt?.role === "user");
+	assert.equal(recordedPrompt.content, prompt.content);
 	assert.deepEqual(
 		projectCodexDeveloperHistory(session.getBranch(), messages),
 		messages,
 	);
+
+	// Navigating to a prompt leaves its parent behind. A replacement has no claim on that notice.
+	session.branch(notice.id);
+	noticeHarness(session, false).deliver(prompt);
+	assert.ok(!project(session).some((message) => message.role === "custom"));
+	session.branch(promptId);
 
 	// A compaction retaining the prompt's boundary retains its storage-only notice.
 	now.mock.mockImplementation(() => start + 10 * 86_400_000);

@@ -214,9 +214,9 @@ Paths below are relative to `packages/pi-codex-conversion/`.
 ### Elapsed time before prompts
 
 - PR: #58.
-- Behavior: the opt-in `prompt.elapsedTimeNotice` setting in `/pcc` General records a notice immediately before each normal user prompt. Routes with native developer support receive a separate developer message. Other routes receive a leading `<system-notification>` text block in the same user message. It ends in two newlines so Anthropic Messages renders one blank line before the original prompt text. The gap uses the persisted end time of the last successful final response on the active branch. The first prompt and mid-turn steering are skipped. Existing notices keep their text and position on replay.
+- Behavior: the opt-in `prompt.elapsedTimeNotice` setting in `/pcc` General records a notice for fresh user runs with a prior successful final response on the active branch. Queued steering and follow-ups skip the notice. The gap uses the response stream's end time when it precedes or matches journal persistence, and persistence time otherwise. Each notice is linked to its original prompt so replay preserves the text and branching cannot attach it to a replacement. Direct model selections with native developer support receive a separate developer message, regardless of toolkit model scope. Other selections receive a leading `<system-notification>` text block ending in two newlines within the same user message. This includes virtual models because Pi's extension hooks expose the selection and omit the dispatched model.
 - Fork-only file: `src/adapter/elapsed-time-notice.ts`.
-- Shared files: `src/adapter/activation/config-{contract,document,normalize,store}.ts`, `src/extension/{events,turn-lifecycle}.ts`, `src/ui/settings/config-items-adapter.ts`, `README.md`, `../pi-codex-wire/src/developer-history.ts`, `../pi-codex-provider/src/adapter/developer-messages.ts`.
+- Shared files: `src/adapter/activation/config-{contract,document,normalize,store}.ts`, `src/extension/{developer-delivery,events,turn-lifecycle}.ts`, `src/ui/settings/config-items-adapter.ts`, `README.md`, `../pi-codex-wire/src/{developer-carriers,developer-history}.ts`, `../pi-codex-provider/src/adapter/developer-messages.ts`.
 
 ### Full deferred tool descriptions
 

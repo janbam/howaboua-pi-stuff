@@ -27,22 +27,45 @@ export function isChronologicalDeveloperEntryType(customType: string): boolean {
 	);
 }
 
-/** FORK_MOD: format the elapsed notice for routes without a native developer role. */
+/** FORK_MOD: attach each fallback notice to its immediately following user message for this request. */
 export function projectElapsedTimeNoticeFallback(
-	message: AgentMessage,
-): AgentMessage {
-	if (
-		message.role !== "custom" ||
-		message.customType !== CODEX_ELAPSED_TIME_NOTICE_TYPE ||
-		typeof message.content !== "string"
-	)
-		return message;
-	// Anthropic coalesces consecutive user items. Leave the paragraph break on the notice.
-	const text = message.content.replace(/^\[(.*)\]$/, "$1");
-	return {
-		...message,
-		content: `<system-notification>${text}</system-notification>\n\n`,
-	};
+	messages: readonly AgentMessage[],
+): AgentMessage[] {
+	const projected: AgentMessage[] = [];
+	for (let index = 0; index < messages.length; index++) {
+		const message = messages[index]!;
+		if (
+			message.role !== "custom" ||
+			message.customType !== CODEX_ELAPSED_TIME_NOTICE_TYPE
+		) {
+			projected.push(message);
+			continue;
+		}
+
+		// Only attach across an adjacent boundary so an orphan cannot cross another message.
+		const prompt = messages[index + 1];
+		if (prompt?.role !== "user" || typeof message.content !== "string")
+			continue;
+
+		// Preserve the original blocks and use one user item so Anthropic adds no separator.
+		const content =
+			typeof prompt.content === "string"
+				? [{ type: "text" as const, text: prompt.content }]
+				: prompt.content;
+		const text = message.content.replace(/^\[(.*)\]$/, "$1");
+		projected.push({
+			...prompt,
+			content: [
+				{
+					type: "text",
+					text: `<system-notification>${text}</system-notification>\n\n`,
+				},
+				...content,
+			],
+		});
+		index++;
+	}
+	return projected;
 }
 
 export function formatUtcMinute(date: Date): string {

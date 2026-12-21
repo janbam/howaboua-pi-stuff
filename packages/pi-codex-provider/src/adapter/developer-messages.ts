@@ -21,7 +21,7 @@ import {
 } from "./reasoning-updates.ts";
 import {
 	isChronologicalDeveloperEntryType,
-	projectElapsedTimeNoticeFallback, // FORK_MOD: elapsed notices use custom messages when needed.
+	projectElapsedTimeNoticeFallback, // FORK_MOD: elapsed notice fallback projection.
 } from "@howaboua/pi-codex-wire/developer-history";
 import {
 	REMOTE_DELIVERY_MESSAGE,
@@ -96,7 +96,7 @@ export class CodexDeveloperMessageBridge {
 					(message.customType !== CODEX_REASONING_UPDATE_TYPE ||
 						customMetadata !== undefined)
 				)
-					projected.push(projectElapsedTimeNoticeFallback(message)); // FORK_MOD: keep elapsed notices in place on unsupported routes.
+					projected.push(message);
 				continue;
 			}
 			const reasoningUpdate =
@@ -141,7 +141,8 @@ export class CodexDeveloperMessageBridge {
 				content: this.carriers.stage(id, value, seen),
 			});
 		}
-		return projected;
+		// FORK_MOD: merge elapsed notices only when there is no native developer role.
+		return active ? projected : projectElapsedTimeNoticeFallback(projected);
 	}
 
 	rewritePayload(

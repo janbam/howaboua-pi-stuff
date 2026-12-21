@@ -210,7 +210,7 @@ test("response duration fixes the gap before the prompt and replay keeps both to
 });
 
 test(
-	"the first normal Anthropic prompt after reload receives a separated elapsed notice",
+	"the first normal Anthropic prompt after reload starts with the elapsed notice block",
 	{ timeout: 15_000 },
 	async (t) => {
 		const directory = mkdtempSync(join(tmpdir(), "pi-elapsed-notice-reload-"));
@@ -352,7 +352,7 @@ test(
 		const humanText = "Normal prompt after reload";
 		await session.prompt(humanText);
 
-		// The journal and request keep the notification's markup and padding out of the human text.
+		// The journal stores the notice separately and the request adds exactly one leading block.
 		const entries = journal.getBranch();
 		const noticeIndex = entries.findIndex(
 			(entry) =>
@@ -371,27 +371,30 @@ test(
 			JSON.stringify(message.content).includes(humanText),
 		);
 		assert.ok(promptIndex > 0);
-		assert.deepEqual(messages[promptIndex - 1], {
-			role: "user",
-			content: [
-				{
-					type: "text",
-					text: "<system-notification>10m since your last response</system-notification>\n\n",
-				},
-			],
-		});
-		const humanContent = messages[promptIndex]?.content;
+		const requestPrompt = messages[promptIndex];
+		assert.ok(requestPrompt?.role === "user");
+		const humanContent = requestPrompt.content;
 		assert.ok(Array.isArray(humanContent));
-		assert.equal(humanContent.length, 1);
-		assert.equal(humanContent[0].text, humanText);
+		assert.equal(humanContent.length, 2);
+		assert.deepEqual(humanContent[0], {
+			type: "text",
+			text: "<system-notification>10m since your last response</system-notification>\n\n",
+		});
+		assert.equal(humanContent[1].text, humanText);
+		assert.equal(
+			messages.filter(({ content }) =>
+				JSON.stringify(content).includes("<system-notification>"),
+			).length,
+			1,
+		);
 
 		// Moving the clock changes the next gap while the first notice stays byte-identical.
 		clock.mock.mockImplementation(() => now + 60_000);
 		await session.prompt("Another prompt");
 		assert.equal(requests.length, 2);
-		assert.deepEqual(
-			requests[1]!.messages[promptIndex - 1],
-			messages[promptIndex - 1],
-		);
+		const replayContent = requests[1]!.messages[promptIndex]?.content;
+		assert.ok(Array.isArray(replayContent));
+		assert.deepEqual(replayContent[0], humanContent[0]);
+		assert.equal(replayContent[1].text, humanText);
 	},
 );

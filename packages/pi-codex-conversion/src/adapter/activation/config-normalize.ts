@@ -67,6 +67,11 @@ export function normalizeCodexConversionConfig(
 				prompt["currentTimeReminderMinutes"] === 60
 					? prompt["currentTimeReminderMinutes"]
 					: 0,
+			// FORK_MOD: normalize the elapsed notice toggle.
+			elapsedTimeNotice: normalizeBoolean(
+				prompt["elapsedTimeNotice"],
+				DEFAULT_CODEX_CONVERSION_CONFIG.prompt.elapsedTimeNotice,
+			),
 			heavySystemPromptOverwrite:
 				prompt["heavySystemPromptOverwrite"] === "gpt" ||
 				prompt["heavySystemPromptOverwrite"] === true,

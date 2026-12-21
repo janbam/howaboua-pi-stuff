@@ -1,10 +1,27 @@
 import { createHmac, randomBytes } from "node:crypto";
+import type { Api, Model } from "@earendil-works/pi-ai";
 
 type InputItem = Record<string, unknown>;
 
 const CARRIER_PREFIX = "<pi-codex-developer-carrier:";
 // HMAC-SHA256 base64url digest is always 43 characters.
 const CARRIER_LENGTH = CARRIER_PREFIX.length + 43 + 1;
+
+/** FORK_MOD: Responses routes support chronological developer items unless they explicitly opt out. */
+export function supportsResponsesDeveloperRole(model?: Model<Api>): boolean {
+	if (
+		model?.api !== "openai-responses" &&
+		model?.api !== "openai-codex-responses" &&
+		model?.api !== "azure-openai-responses"
+	)
+		return false;
+	const { compat } = model;
+	return (
+		!compat ||
+		!("supportsDeveloperRole" in compat) ||
+		compat.supportsDeveloperRole !== false
+	);
+}
 
 /** Carries trusted values across Pi's custom-message-to-user conversion. */
 export class ResponsesInputCarriers<T> {

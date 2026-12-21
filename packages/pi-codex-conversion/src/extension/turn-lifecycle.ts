@@ -6,8 +6,13 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import {
 	ResponsesInputCarriers,
+	supportsResponsesDeveloperRole, // FORK_MOD: route capability is independent of toolkit scope.
 	toResponsesDeveloperItem,
 } from "@howaboua/pi-codex-wire/developer-carriers";
+import {
+	CODEX_ELAPSED_TIME_NOTICE_TYPE,
+	projectElapsedTimeNoticeFallback,
+} from "@howaboua/pi-codex-wire/developer-history"; // FORK_MOD: elapsed notice fallback projection.
 import {
 	isNotebookExecutionMode,
 	isStatefulExecutionMode,
@@ -74,8 +79,6 @@ export function createCodexTurnLifecycle(
 	const { state } = runtime;
 	// The provider retains its own bridge for reasoning and protected outputs.
 	const standaloneCarriers = new ResponsesInputCarriers<string>();
-	const standaloneDeveloperRole = (ctx: Pick<ExtensionContext, "model">) =>
-		toolkitDeveloperMessagesActive(ctx, state);
 	const refreshBindingStatus = (
 		ctx: ExtensionContext,
 		messages: readonly AgentMessage[],
@@ -192,11 +195,19 @@ export function createCodexTurnLifecycle(
 				if (prepareDeveloperMessages)
 					return { messages: prepareDeveloperMessages(messages, ctx) };
 				messages = messages.filter(filterUnsupportedCodexDeveloperMessages);
-				if (!standaloneDeveloperRole(ctx)) return { messages };
+				// FORK_MOD: elapsed notices use native roles independently of toolkit scope.
+				if (!supportsResponsesDeveloperRole(ctx.model))
+					return { messages: projectElapsedTimeNoticeFallback(messages) };
+				const toolkitDeveloperRole = toolkitDeveloperMessagesActive(ctx, state);
 				const seen = new Set<string>();
 				return {
 					messages: messages.map((message) => {
 						if (message.role !== "custom") return message;
+						if (
+							!toolkitDeveloperRole &&
+							message.customType !== CODEX_ELAPSED_TIME_NOTICE_TYPE
+						)
+							return message;
 						const notice = getChronologicalDeveloperNotice(message);
 						return notice
 							? {
@@ -218,7 +229,7 @@ export function createCodexTurnLifecycle(
 		},
 		beforeProviderRequest: ({ payload }, ctx) => {
 			if (
-				!standaloneDeveloperRole(ctx) ||
+				!supportsResponsesDeveloperRole(ctx.model) || // FORK_MOD: rewrite elapsed carriers even outside toolkit scope.
 				getDeveloperMessagePreparation(pi, ctx.model)
 			)
 				return undefined;

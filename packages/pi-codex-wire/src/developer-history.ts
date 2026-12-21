@@ -4,6 +4,10 @@ import { isCodexDeveloperMessageDetails } from "./developer-delivery/contract.js
 
 export const CODEX_CONTEXT_BRIEFING_TYPE = "codex-context-briefing";
 export const CODEX_CURRENT_TIME_REMINDER_TYPE = "codex-current-time-reminder";
+// FORK_MOD: storage-only notice appended immediately before an incoming user message.
+export const CODEX_ELAPSED_TIME_NOTICE_TYPE = "codex-elapsed-time-notice";
+/** FORK_MOD: persisted user-message field linking it to its original notice ID. */
+export const CODEX_ELAPSED_TIME_NOTICE_ID = "codexElapsedTimeNoticeId";
 export const CODEX_TOOLKIT_UPDATE_TYPE = "codex-toolkit-update";
 export const CODEX_BINDING_STATUS_TYPES = {
 	ts: "codex-notebook-status",
@@ -12,6 +16,7 @@ export const CODEX_BINDING_STATUS_TYPES = {
 
 const CONTENT_ENTRY_TYPES = new Set<string>([
 	CODEX_CONTEXT_BRIEFING_TYPE,
+	CODEX_ELAPSED_TIME_NOTICE_TYPE, // FORK_MOD: project elapsed notices through the shared replay path.
 	CODEX_TOOLKIT_UPDATE_TYPE,
 	CODEX_BINDING_STATUS_TYPES.ts,
 	CODEX_BINDING_STATUS_TYPES.vm,
@@ -22,6 +27,75 @@ export function isChronologicalDeveloperEntryType(customType: string): boolean {
 		customType === CODEX_CURRENT_TIME_REMINDER_TYPE ||
 		CONTENT_ENTRY_TYPES.has(customType)
 	);
+}
+
+/** Read the notice ID Pi stored on a prompt, regardless of context edits to its content. */
+function promptElapsedTimeNoticeId(message: AgentMessage): string | undefined {
+	if (message.role !== "user" || !(CODEX_ELAPSED_TIME_NOTICE_ID in message))
+		return undefined;
+	const id = message[CODEX_ELAPSED_TIME_NOTICE_ID];
+	return typeof id === "string" ? id : undefined;
+}
+
+/** FORK_MOD: exclude notices whose prompts were dropped by branching, a history cut, or a context edit. */
+export function filterOrphanedElapsedTimeNotices(
+	messages: readonly AgentMessage[],
+): AgentMessage[] {
+	const promptIds = new Set(messages.map(promptElapsedTimeNoticeId));
+	return messages.filter(
+		(message) =>
+			message.role !== "custom" ||
+			message.customType !== CODEX_ELAPSED_TIME_NOTICE_TYPE ||
+			(isCodexDeveloperMessageDetails(message.details) &&
+				promptIds.has(message.details.id)),
+	);
+}
+
+/** FORK_MOD: put each fallback notice inside its original prompt for this request. */
+export function projectElapsedTimeNoticeFallback(
+	messages: readonly AgentMessage[],
+): AgentMessage[] {
+	const projected: AgentMessage[] = [];
+	const notices = new Map<string, string>();
+	for (const message of messages) {
+		// Consume notice entries here. Only the matching later prompt can use one.
+		if (
+			message.role === "custom" &&
+			message.customType === CODEX_ELAPSED_TIME_NOTICE_TYPE
+		) {
+			if (
+				isCodexDeveloperMessageDetails(message.details) &&
+				typeof message.content === "string"
+			)
+				notices.set(message.details.id, message.content);
+			continue;
+		}
+		const id = promptElapsedTimeNoticeId(message);
+		const notice = id === undefined ? undefined : notices.get(id);
+		if (message.role !== "user" || id === undefined || notice === undefined) {
+			projected.push(message);
+			continue;
+		}
+		notices.delete(id);
+
+		// Preserve the original blocks and use one user item so Anthropic adds no separator.
+		const content =
+			typeof message.content === "string"
+				? [{ type: "text" as const, text: message.content }]
+				: message.content;
+		const text = notice.replace(/^\[(.*)\]$/, "$1");
+		projected.push({
+			...message,
+			content: [
+				{
+					type: "text",
+					text: `<system-notification>${text}</system-notification>\n\n`,
+				},
+				...content,
+			],
+		});
+	}
+	return projected;
 }
 
 export function formatUtcMinute(date: Date): string {
@@ -189,7 +263,7 @@ export function projectDeveloperHistory(
 	) {
 		reconstructed.unshift(...reconstructed.splice(headSystemIndex, 1));
 	}
-	if (!messages) return reconstructed;
+	if (!messages) return filterOrphanedElapsedTimeNotices(reconstructed); // FORK_MOD: validate against the selected branch.
 
 	const messageKey = (message: AgentMessage): string =>
 		JSON.stringify([
@@ -254,5 +328,5 @@ export function projectDeveloperHistory(
 	}
 	for (const message of insertions.get(messages.length) ?? [])
 		result.push(message);
-	return result;
+	return filterOrphanedElapsedTimeNotices(result); // FORK_MOD: also validate against the live context cut.
 }

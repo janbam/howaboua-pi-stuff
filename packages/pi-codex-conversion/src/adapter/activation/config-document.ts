@@ -85,6 +85,7 @@ function getSettingsDocumentValidator(): ReturnType<typeof compile> {
 					appendSystemPromptFile: flag,
 					heavySystemPromptOverwrite: opt(union([bool(), lit("gpt")])),
 					currentTimeReminderMinutes: values(0, 30, 60),
+					elapsedTimeNotice: flag, // FORK_MOD: validate the elapsed notice toggle.
 				}),
 				tools: section({
 					autoReasoning: flag,

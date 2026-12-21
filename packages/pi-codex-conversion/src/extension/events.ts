@@ -21,6 +21,8 @@ import { createCodexSessionLifecycle } from "./session-lifecycle.ts";
 import { createCodexTurnLifecycle } from "./turn-lifecycle.ts";
 import { registerToolkitCompaction } from "./compaction-lifecycle.ts";
 import { registerCodexShellLifecycle } from "./shell-lifecycle.ts";
+// FORK_MOD: bind elapsed time notices to real messages rather than inference admission.
+import { registerElapsedTimeNotice } from "../adapter/elapsed-time-notice.ts";
 
 function commandArg(args: unknown): string | undefined {
 	if (
@@ -70,6 +72,8 @@ export function registerCodexEvents(
 		adapterActiveForModel(ctx.model),
 	);
 	const turn = createCodexTurnLifecycle(pi, runtime, codeMode, session, shells);
+	// FORK_MOD: record on every route and let the request projection choose the role.
+	registerElapsedTimeNotice(pi, () => state.config.prompt.elapsedTimeNotice);
 	registerToolkitCompaction(pi, state, codeMode);
 	sessions.onSessionExit((sessionId) =>
 		tracker.recordSessionFinished(sessionId),

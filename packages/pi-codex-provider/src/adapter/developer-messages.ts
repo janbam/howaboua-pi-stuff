@@ -4,6 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { prepareRequestOnlyCustomMessage } from "./replay/request-provenance.ts";
 import {
 	ResponsesInputCarriers,
+	supportsResponsesDeveloperRole, // FORK_MOD: respect the route's elapsed notice capability.
 	toResponsesDeveloperItem,
 } from "@howaboua/pi-codex-wire/developer-carriers";
 import {
@@ -19,7 +20,11 @@ import {
 	supportsCodexReasoningUpdates,
 	type CodexReasoningUpdate,
 } from "./reasoning-updates.ts";
-import { isChronologicalDeveloperEntryType } from "@howaboua/pi-codex-wire/developer-history";
+import {
+	filterOrphanedElapsedTimeNotices, // FORK_MOD: validate native replay slices too.
+	isChronologicalDeveloperEntryType,
+	projectElapsedTimeNoticeFallback, // FORK_MOD: elapsed notice fallback projection.
+} from "@howaboua/pi-codex-wire/developer-history";
 import {
 	REMOTE_DELIVERY_MESSAGE,
 	REMOTE_DELIVERY_RECEIVER,
@@ -49,6 +54,11 @@ export class CodexDeveloperMessageBridge {
 		model?: Model<Api>,
 		persistedCustomTypes?: ReadonlySet<string>,
 	): AgentMessage[] {
+		// FORK_MOD: native replay may pass a slice without the original prompt.
+		messages =
+			active && supportsResponsesDeveloperRole(model)
+				? filterOrphanedElapsedTimeNotices(messages)
+				: projectElapsedTimeNoticeFallback(messages);
 		const execCalls = new Set(
 			messages.flatMap((message) =>
 				message.role === "assistant"

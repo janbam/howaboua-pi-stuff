@@ -8,7 +8,7 @@ import {
 	ResponsesInputCarriers,
 	toResponsesDeveloperItem,
 } from "@howaboua/pi-codex-wire/developer-carriers";
-import { CODEX_ELAPSED_TIME_NOTICE_TYPE } from "@howaboua/pi-codex-wire/developer-history"; // FORK_MOD: keep elapsed notices developer-only.
+import { projectElapsedTimeNoticeFallback } from "@howaboua/pi-codex-wire/developer-history"; // FORK_MOD: elapsed notices use custom messages when needed.
 import {
 	isNotebookExecutionMode,
 	isStatefulExecutionMode,
@@ -193,15 +193,9 @@ export function createCodexTurnLifecycle(
 				if (prepareDeveloperMessages)
 					return { messages: prepareDeveloperMessages(messages, ctx) };
 				messages = messages.filter(filterUnsupportedCodexDeveloperMessages);
-				// FORK_MOD: elide saved elapsed notices when the route cannot represent their role.
+				// FORK_MOD: keep the notice in place on routes without a native developer role.
 				if (!standaloneDeveloperRole(ctx))
-					return {
-						messages: messages.filter(
-							(message) =>
-								message.role !== "custom" ||
-								message.customType !== CODEX_ELAPSED_TIME_NOTICE_TYPE,
-						),
-					};
+					return { messages: messages.map(projectElapsedTimeNoticeFallback) };
 				const seen = new Set<string>();
 				return {
 					messages: messages.map((message) => {

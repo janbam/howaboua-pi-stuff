@@ -97,7 +97,7 @@ export function buildAdapterSettings(
 				...current,
 				prompt: { ...current.prompt, elapsedTimeNotice },
 			}),
-			"Tell the model how long it has been since its last final response when a normal prompt arrives. Requires developer message support.",
+			"Tell the model how long it has been since its last final response when a normal prompt arrives.",
 		),
 		{
 			item: {

@@ -20,8 +20,8 @@ import {
 	type CodexReasoningUpdate,
 } from "./reasoning-updates.ts";
 import {
-	CODEX_ELAPSED_TIME_NOTICE_TYPE, // FORK_MOD: keep elapsed notices developer-only.
 	isChronologicalDeveloperEntryType,
+	projectElapsedTimeNoticeFallback, // FORK_MOD: elapsed notices use custom messages when needed.
 } from "@howaboua/pi-codex-wire/developer-history";
 import {
 	REMOTE_DELIVERY_MESSAGE,
@@ -93,11 +93,10 @@ export class CodexDeveloperMessageBridge {
 			if (!active) {
 				if (
 					message.customType !== REMOTE_DELIVERY_MESSAGE &&
-					message.customType !== CODEX_ELAPSED_TIME_NOTICE_TYPE && // FORK_MOD: elide saved elapsed notices on unsupported routes.
 					(message.customType !== CODEX_REASONING_UPDATE_TYPE ||
 						customMetadata !== undefined)
 				)
-					projected.push(message);
+					projected.push(projectElapsedTimeNoticeFallback(message)); // FORK_MOD: keep elapsed notices in place on unsupported routes.
 				continue;
 			}
 			const reasoningUpdate =

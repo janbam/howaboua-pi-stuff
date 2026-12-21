@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
 	ExtensionAPI,
-	ExtensionContext,
 	SessionEntry,
 	SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
@@ -36,7 +35,7 @@ function isSuccessfulFinal(
 /** Record each enabled normal user turn's gap as durable developer history. */
 export function registerElapsedTimeNotice(
 	pi: ExtensionAPI,
-	isEnabled: (ctx: ExtensionContext) => boolean,
+	isEnabled: () => boolean,
 ): void {
 	let midWork = false;
 
@@ -54,7 +53,7 @@ export function registerElapsedTimeNotice(
 			midWork = message.content.some((block) => block.type === "toolCall");
 			return;
 		}
-		if (message.role !== "user" || midWork || !isEnabled(ctx)) return;
+		if (message.role !== "user" || midWork || !isEnabled()) return;
 
 		// Use the latest successful final on this branch, even if it has been compacted.
 		const previousFinal = ctx.sessionManager

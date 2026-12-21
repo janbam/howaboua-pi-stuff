@@ -27,6 +27,24 @@ export function isChronologicalDeveloperEntryType(customType: string): boolean {
 	);
 }
 
+/** FORK_MOD: format the elapsed notice for routes without a native developer role. */
+export function projectElapsedTimeNoticeFallback(
+	message: AgentMessage,
+): AgentMessage {
+	if (
+		message.role !== "custom" ||
+		message.customType !== CODEX_ELAPSED_TIME_NOTICE_TYPE ||
+		typeof message.content !== "string"
+	)
+		return message;
+	// Anthropic coalesces consecutive user items. Leave the paragraph break on the notice.
+	const text = message.content.replace(/^\[(.*)\]$/, "$1");
+	return {
+		...message,
+		content: `<system-notification>${text}</system-notification>\n\n`,
+	};
+}
+
 export function formatUtcMinute(date: Date): string {
 	return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }

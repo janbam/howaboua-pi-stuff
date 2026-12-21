@@ -23,8 +23,6 @@ import { registerToolkitCompaction } from "./compaction-lifecycle.ts";
 import { registerCodexShellLifecycle } from "./shell-lifecycle.ts";
 // FORK_MOD: bind elapsed time notices to real messages rather than inference admission.
 import { registerElapsedTimeNotice } from "../adapter/elapsed-time-notice.ts";
-import { toolkitDeveloperMessagesActive } from "./developer-delivery.ts";
-import { getDeveloperMessagePreparation } from "../provider-capabilities.ts";
 
 function commandArg(args: unknown): string | undefined {
 	if (
@@ -74,14 +72,8 @@ export function registerCodexEvents(
 		adapterActiveForModel(ctx.model),
 	);
 	const turn = createCodexTurnLifecycle(pi, runtime, codeMode, session, shells);
-	// FORK_MOD: record new notices only where they can reach the model as developer messages.
-	registerElapsedTimeNotice(
-		pi,
-		(ctx) =>
-			state.config.prompt.elapsedTimeNotice &&
-			(toolkitDeveloperMessagesActive(ctx, state) ||
-				getDeveloperMessagePreparation(pi, ctx.model) !== undefined),
-	);
+	// FORK_MOD: record on every route and let the request projection choose the role.
+	registerElapsedTimeNotice(pi, () => state.config.prompt.elapsedTimeNotice);
 	registerToolkitCompaction(pi, state, codeMode);
 	sessions.onSessionExit((sessionId) =>
 		tracker.recordSessionFinished(sessionId),

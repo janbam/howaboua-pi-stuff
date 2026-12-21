@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { once } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import {
+	createAgentSession,
+	DefaultResourceLoader,
+	ModelRuntime,
 	SessionManager,
+	SettingsManager,
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
@@ -15,6 +21,7 @@ import {
 	projectCodexDeveloperHistory,
 } from "../src/adapter/developer-history.ts";
 import { registerElapsedTimeNotice } from "../src/adapter/elapsed-time-notice.ts";
+import registerCodexConversion from "../src/index.ts";
 
 /** Drive the real session journal in Pi's order: message_end, then appendMessage. */
 function noticeHarness(
@@ -201,3 +208,190 @@ test("response duration fixes the gap before the prompt and replay keeps both to
 		"[9d 23h since your last response]",
 	);
 });
+
+test(
+	"the first normal Anthropic prompt after reload receives a separated elapsed notice",
+	{ timeout: 15_000 },
+	async (t) => {
+		const directory = mkdtempSync(join(tmpdir(), "pi-elapsed-notice-reload-"));
+		const previousAgentDir = process.env["PI_CODING_AGENT_DIR"];
+		process.env["PI_CODING_AGENT_DIR"] = directory;
+		t.after(() => {
+			if (previousAgentDir === undefined)
+				delete process.env["PI_CODING_AGENT_DIR"];
+			else process.env["PI_CODING_AGENT_DIR"] = previousAgentDir;
+			rmSync(directory, { recursive: true, force: true });
+		});
+
+		// Capture the real Anthropic request locally, with no external inference or credentials.
+		const requests: { messages: { role: string; content: unknown }[] }[] = [];
+		const server = createServer((request, response) => {
+			request.setEncoding("utf8");
+			let body = "";
+			request.on("data", (chunk: string) => {
+				body += chunk;
+			});
+			request.on("end", () => {
+				requests.push(JSON.parse(body) as (typeof requests)[number]);
+				response.writeHead(400, { "content-type": "application/json" });
+				response.end(
+					JSON.stringify({
+						type: "error",
+						error: {
+							type: "invalid_request_error",
+							message: "Local request captured",
+						},
+					}),
+				);
+			});
+		});
+		t.after(() => {
+			server.close();
+			server.closeAllConnections();
+		});
+		server.listen(0, "127.0.0.1");
+		await once(server, "listening");
+		const address = server.address();
+		assert.ok(address && typeof address !== "string");
+		const providerId = "local-anthropic";
+		const modelId = "claude-opus-5-5";
+		const modelsPath = join(directory, "models.json");
+		writeFileSync(
+			modelsPath,
+			JSON.stringify({
+				providers: {
+					[providerId]: {
+						api: "anthropic-messages",
+						apiKey: "local-test",
+						baseUrl: `http://127.0.0.1:${address.port}`,
+						models: [
+							{
+								id: modelId,
+								name: modelId,
+								input: ["text"],
+								contextWindow: 200_000,
+								maxTokens: 4_000,
+							},
+						],
+					},
+				},
+			}),
+		);
+		writeFileSync(
+			join(directory, "pi-codex-conversion.json"),
+			JSON.stringify({
+				settingsVersion: 1,
+				executionMode: "code",
+				prompt: {
+					elapsedTimeNotice: true,
+					currentTimeReminderMinutes: 30,
+					appendSystemPromptFile: false,
+				},
+			}),
+		);
+		const settingsManager = SettingsManager.inMemory();
+		settingsManager.setRetryEnabled(false);
+		settingsManager.setCompactionEnabled(false);
+		settingsManager.setCacheWarmingMode("off");
+		const modelRuntime = await ModelRuntime.create({
+			modelsPath,
+			authPath: join(directory, "auth.json"),
+			modelsStorePath: join(directory, "models-store.json"),
+			refreshOnCreate: false,
+		});
+		const model = modelRuntime.getModel(providerId, modelId);
+		assert.ok(model?.api === "anthropic-messages");
+
+		// Resume a saved final after steering and settlement metadata on the same branch.
+		const journal = SessionManager.create(directory, directory);
+		const now = Date.now();
+		const clock = t.mock.method(Date, "now", () => now);
+		journal.appendMessage({
+			role: "user",
+			content: "Earlier prompt",
+			timestamp: now - 630_000,
+		});
+		journal.appendCustomEntry("pi-reply-injected", {
+			timestamp: now - 628_000,
+		});
+		journal.appendMessage({
+			role: "user",
+			content: "Steering",
+			timestamp: now - 628_000,
+		});
+		journal.appendMessage({
+			...assistant("stop", now - 610_000),
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			durationMs: 5_000,
+		});
+		journal.appendCustomEntry("notes-compaction:settled:v1");
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: directory,
+			agentDir: directory,
+			settingsManager,
+			extensionFactories: [registerCodexConversion],
+			noExtensions: true,
+			noSkills: true,
+			noContextFiles: true,
+		});
+		await resourceLoader.reload();
+		const { session } = await createAgentSession({
+			cwd: directory,
+			agentDir: directory,
+			sessionManager: journal,
+			resourceLoader,
+			settingsManager,
+			modelRuntime,
+			model,
+		});
+		t.after(() => session.dispose());
+		await session.bindExtensions({});
+		await session.reload();
+		const humanText = "Normal prompt after reload";
+		await session.prompt(humanText);
+
+		// The journal and request keep the notification's markup and padding out of the human text.
+		const entries = journal.getBranch();
+		const noticeIndex = entries.findIndex(
+			(entry) =>
+				entry.type === "custom" &&
+				entry.customType === CODEX_ELAPSED_TIME_NOTICE_TYPE,
+		);
+		assert.ok(noticeIndex >= 0);
+		const prompt = entries[noticeIndex + 1];
+		assert.ok(prompt?.type === "message" && prompt.message.role === "user");
+		assert.deepEqual(prompt.message.content, [
+			{ type: "text", text: humanText },
+		]);
+		assert.equal(requests.length, 1);
+		const messages = requests[0]!.messages;
+		const promptIndex = messages.findIndex((message) =>
+			JSON.stringify(message.content).includes(humanText),
+		);
+		assert.ok(promptIndex > 0);
+		assert.deepEqual(messages[promptIndex - 1], {
+			role: "user",
+			content: [
+				{
+					type: "text",
+					text: "<system-notification>10m since your last response</system-notification>\n\n",
+				},
+			],
+		});
+		const humanContent = messages[promptIndex]?.content;
+		assert.ok(Array.isArray(humanContent));
+		assert.equal(humanContent.length, 1);
+		assert.equal(humanContent[0].text, humanText);
+
+		// Moving the clock changes the next gap while the first notice stays byte-identical.
+		clock.mock.mockImplementation(() => now + 60_000);
+		await session.prompt("Another prompt");
+		assert.equal(requests.length, 2);
+		assert.deepEqual(
+			requests[1]!.messages[promptIndex - 1],
+			messages[promptIndex - 1],
+		);
+	},
+);

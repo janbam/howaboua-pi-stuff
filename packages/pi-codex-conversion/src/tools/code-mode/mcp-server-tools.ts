@@ -68,6 +68,7 @@ export function groupMcpServerTools(
 	return tools;
 }
 
+/** Expose the admitted members of an MCP server through one deferred binding. */
 function createServerTool(
 	name: string,
 	namespace: ToolNamespace,
@@ -88,9 +89,10 @@ function createServerTool(
 	return {
 		name,
 		usage,
-		description: (
-			namespace.description?.trim() || namespace.instructions?.trim()
-		)?.split("\n", 1)[0],
+		// FORK_MOD: Keep the full server description in deferred notices.
+		description: namespace.description?.trim()
+			? namespace.description
+			: namespace.instructions,
 		namespace: { name: namespace.name },
 		kind: "function",
 		deferLoading: true,

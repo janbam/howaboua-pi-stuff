@@ -211,6 +211,12 @@ OpenAI voice moved from Codex Conversion to Live Voice in upstream #639.
 
 Paths below are relative to `packages/pi-codex-conversion/`.
 
+### Full deferred tool descriptions
+
+- Issue: #56 (`FORK_MOD`)
+- Behavior: Code Mode inventories and refresh notices preserve full deferred tool descriptions and their whitespace, including grouped MCP server tools and custom tool definitions.
+- Files: `src/adapter/code-mode/toolkit-updates.ts`, `src/tools/code-mode/{custom-tools,mcp-server-tools}.ts`
+
 ### Leading system message ordering
 
 - Commit: `ecd31dbd` (PR #17)

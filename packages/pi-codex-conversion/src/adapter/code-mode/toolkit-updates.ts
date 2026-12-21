@@ -293,17 +293,15 @@ function isEmptyDiscovery(tool: CodeModeToolDefinition): boolean {
 	);
 }
 
+/** Snapshot the current tool definition so in-place refreshes can be compared. */
 function toolkitToolEntry(tool: CodeModeToolDefinition): ToolkitTool {
-	// A refresh can mutate a definition in place. Snapshot its current values.
+	const disabledPrefix =
+		"disabledReason" in tool && tool.disabledReason ? "Disabled: " : "";
+	// FORK_MOD: Preserve complete descriptions and author formatting in deferred notices.
 	return {
 		name: codeModeGlobalName(tool.name),
 		description: isEmptyDiscovery(tool)
-			? excerpt(
-					`${"disabledReason" in tool && tool.disabledReason ? "Disabled: " : ""}${translateCodeModeToolReferences(
-						tool.description ?? "",
-						tool.name,
-					)}`,
-				)
+			? `${disabledPrefix}${translateCodeModeToolReferences(tool.description ?? "", tool.name)}`
 			: [
 					translateCodeModeUsage(
 						"discoveryUsage" in tool && tool.discoveryUsage
@@ -311,9 +309,7 @@ function toolkitToolEntry(tool: CodeModeToolDefinition): ToolkitTool {
 							: tool.usage,
 						tool.name,
 					),
-					excerpt(
-						`${"disabledReason" in tool && tool.disabledReason ? "Disabled: " : ""}${tool.description || tool.promptSnippet || ""}`,
-					),
+					`${disabledPrefix}${tool.description || tool.promptSnippet || ""}`,
 				]
 					.filter(Boolean)
 					.join("\n"),
@@ -379,11 +375,6 @@ function toolContract(tool: CodeModeToolDefinition): string {
 					: contract,
 		)
 		.digest("hex");
-}
-
-function excerpt(description: string): string {
-	const line = description.replace(/\s+/g, " ").trim();
-	return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
 
 function toolLines(tools: ToolkitTool[]): string[] {

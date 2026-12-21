@@ -80,6 +80,7 @@ function optionalNonNegativeInteger(
 	return Number(value);
 }
 
+/** Parse a custom tool TOML definition and resolve its command relative to the file. */
 export function parseCustomTool(
 	path: string,
 	text: string,
@@ -117,10 +118,17 @@ export function parseCustomTool(
 	const discovery = value["discovery"];
 	if (discovery !== undefined && discovery !== "empty")
 		throw new Error(`${path}: discovery must be "empty"`);
+	// FORK_MOD: Validate description text without changing its authored whitespace.
+	const description = value["description"];
+	if (
+		description !== undefined &&
+		(typeof description !== "string" || !description.trim())
+	)
+		throw new Error(`${path}: description must be a non-empty string`);
 	return {
 		name,
 		usage: requiredString(value["usage"], "usage", path),
-		description: optionalString(value["description"], "description", path),
+		description,
 		output: optionalString(value["output"], "output", path),
 		deferLoading: deferLoading(value["defer_loading"], path),
 		command: nodeScript ? process.execPath : resolvedCommand,
